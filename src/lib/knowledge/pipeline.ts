@@ -2,7 +2,7 @@ import "server-only";
 import { sanitizeFilename, sha256Hex, storagePathFor } from "./files.ts";
 import { TRANSCRIPTION_MODEL } from "./providers.ts";
 import { HttpError } from "./retry.ts";
-import { STALE_PROCESSING_MS, type KnowledgeSource, type KnowledgeStatus, type SourceTag, type SourceType } from "./schema.ts";
+import { LIMITS, STALE_PROCESSING_MS, type KnowledgeSource, type KnowledgeStatus, type SourceTag, type SourceType } from "./schema.ts";
 import { chunkText, estimateTokens, normalizeText } from "./text.ts";
 
 /**
@@ -60,7 +60,10 @@ export type SourceRow = {
   original_filename: string | null;
   metadata: Record<string, unknown> | null;
   processing_started_at: string | null;
+  updated_at: string;
 };
+
+export type DuplicateRow = Pick<SourceRow, "id" | "title" | "status" | "processing_started_at" | "updated_at">;
 
 export type ChunkRow = {
   chunk_index: number;
@@ -71,7 +74,7 @@ export type ChunkRow = {
 };
 
 export type KnowledgeDeps = {
-  findByHash(col: "content_hash" | "file_hash", hash: string): Promise<{ id: string; title: string; status: KnowledgeStatus } | null>;
+  findByHash(col: "content_hash" | "file_hash", hash: string): Promise<DuplicateRow | null>;
   insertSource(row: NewSourceRow): Promise<string>;
   updateSource(id: string, patch: Record<string, unknown>): Promise<void>;
   getSource(id: string): Promise<SourceRow | null>;
@@ -101,11 +104,11 @@ function duplicateMessage(title: string) {
   return `Already in your knowledge base as “${title}”`;
 }
 
-/** Existing row with the same hash: reuse it if it failed, else reject as a duplicate. */
+/** Existing row with the same hash: reuse it if it failed or is stuck, else reject as a duplicate. */
 async function resolveDuplicate(deps: KnowledgeDeps, col: "content_hash" | "file_hash", hash: string) {
   const existing = await deps.findByHash(col, hash);
   if (!existing) return null;
-  if (existing.status === "failed") return { id: existing.id, reused: true };
+  if (canReprocess(existing)) return { id: existing.id, reused: true };
   throw new UserError(duplicateMessage(existing.title));
 }
 
@@ -135,6 +138,9 @@ export async function createSource(deps: KnowledgeDeps, input: CreateInput, user
   } else {
     const text = normalizeText(input.text);
     if (!text) throw new UserError("The text is empty after cleaning");
+    if (text.length > LIMITS.textChars) {
+      throw new UserError("This has more than 200,000 characters of text — split it into smaller files");
+    }
     hashCol = "content_hash";
     hash = sha256Hex(text);
     const filename = input.kind === "text_file" ? sanitizeFilename(input.filename) : null;
@@ -241,11 +247,15 @@ export async function processSource(deps: KnowledgeDeps, id: string): Promise<vo
   }
 }
 
-/** Failed sources, and ones stuck in "processing" past STALE_PROCESSING_MS, may be re-run. */
-export function canReprocess(row: Pick<SourceRow, "status" | "processing_started_at">, now = Date.now()): boolean {
+/**
+ * Failed sources may be re-run, and so may ones stuck past STALE_PROCESSING_MS:
+ * "processing" (measured from processing_started_at) or "pending" (from updated_at,
+ * e.g. the server stopped before the background job started).
+ */
+export function canReprocess(row: Pick<SourceRow, "status" | "processing_started_at" | "updated_at">, now = Date.now()): boolean {
   if (row.status === "failed") return true;
-  if (row.status !== "processing" || !row.processing_started_at) return false;
-  return now - Date.parse(row.processing_started_at) > STALE_PROCESSING_MS;
+  const since = row.status === "processing" ? row.processing_started_at : row.status === "pending" ? row.updated_at : null;
+  return !!since && now - Date.parse(since) > STALE_PROCESSING_MS;
 }
 
 export async function deleteSource(deps: KnowledgeDeps, id: string): Promise<{ storageWarning: boolean }> {

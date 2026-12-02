@@ -1,7 +1,7 @@
 import "server-only";
 import { getSecret, getSettings } from "@/lib/config";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { DuplicateError, type KnowledgeDeps, type SourceRow } from "./pipeline.ts";
+import { DuplicateError, type DuplicateRow, type KnowledgeDeps, type SourceRow } from "./pipeline.ts";
 import { embedBatch, transcribeAudio } from "./providers.ts";
 import type { KnowledgeSource } from "./schema.ts";
 
@@ -13,10 +13,10 @@ import type { KnowledgeSource } from "./schema.ts";
 const BUCKET = "raw-sources";
 
 const SOURCE_COLS =
-  "id, source_type, source_tag, title, status, content_text, content_hash, file_hash, storage_path, mime_type, original_filename, metadata, processing_started_at";
+  "id, source_type, source_tag, title, status, content_text, content_hash, file_hash, storage_path, mime_type, original_filename, metadata, processing_started_at, updated_at";
 
 const LIST_COLS =
-  "id, source_type, source_tag, title, status, error, chunk_count, size_bytes, mime_type, metadata, original_filename, created_at, processing_started_at, indexed_at";
+  "id, source_type, source_tag, title, status, error, chunk_count, size_bytes, mime_type, metadata, original_filename, created_at, updated_at, processing_started_at, indexed_at";
 
 function dbError(op: string, message: string): Error {
   return new Error(`Database ${op} failed: ${message}`);
@@ -27,9 +27,13 @@ export function createKnowledgeDeps(): KnowledgeDeps {
 
   return {
     async findByHash(col, hash) {
-      const { data, error } = await db.from("raw_inputs").select("id, title, status").eq(col, hash).maybeSingle();
+      const { data, error } = await db
+        .from("raw_inputs")
+        .select("id, title, status, processing_started_at, updated_at")
+        .eq(col, hash)
+        .maybeSingle();
       if (error) throw dbError("lookup", error.message);
-      return data as { id: string; title: string; status: SourceRow["status"] } | null;
+      return data as DuplicateRow | null;
     },
 
     async insertSource(row) {
@@ -118,6 +122,7 @@ export function createKnowledgeDeps(): KnowledgeDeps {
             original_filename: r.original_filename ?? undefined,
           },
           created_at: r.created_at,
+          updated_at: r.updated_at,
           processing_started_at: r.processing_started_at,
           indexed_at: r.indexed_at,
         };

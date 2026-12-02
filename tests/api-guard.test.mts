@@ -4,6 +4,7 @@ import { z } from "zod";
 
 const { isSameOrigin, createAdminRoute, redactSecrets, json } = await import("../src/lib/api-core.ts");
 const { UserError, canReprocess } = await import("../src/lib/knowledge/pipeline.ts");
+const { ServiceUnavailableError, isTransientAuthError } = await import("../src/lib/auth-errors.ts");
 
 const ADMIN = { id: "u1", email: "a@example.com" };
 const ctx = { params: Promise.resolve({ id: "x" }) };
@@ -105,11 +106,32 @@ test("redactSecrets masks key-like values", () => {
   assert.ok(!s.includes("xoxb-1-2-abc"));
 });
 
-test("canReprocess: failed ✓, stale processing ✓, fresh processing ✗, indexed ✗", () => {
+test("canReprocess: failed ✓, stale processing/pending ✓, fresh ✗, indexed ✗", () => {
   const now = Date.parse("2026-12-02T12:00:00Z");
-  assert.equal(canReprocess({ status: "failed", processing_started_at: null }, now), true);
-  assert.equal(canReprocess({ status: "processing", processing_started_at: "2026-12-02T11:49:00Z" }, now), true);
-  assert.equal(canReprocess({ status: "processing", processing_started_at: "2026-12-02T11:55:00Z" }, now), false);
-  assert.equal(canReprocess({ status: "indexed", processing_started_at: null }, now), false);
-  assert.equal(canReprocess({ status: "pending", processing_started_at: null }, now), false);
+  const fresh = "2026-12-02T11:55:00Z";
+  const stale = "2026-12-02T11:49:00Z";
+  assert.equal(canReprocess({ status: "failed", processing_started_at: null, updated_at: fresh }, now), true);
+  assert.equal(canReprocess({ status: "processing", processing_started_at: stale, updated_at: fresh }, now), true);
+  assert.equal(canReprocess({ status: "processing", processing_started_at: fresh, updated_at: fresh }, now), false);
+  assert.equal(canReprocess({ status: "indexed", processing_started_at: null, updated_at: stale }, now), false);
+  assert.equal(canReprocess({ status: "pending", processing_started_at: null, updated_at: fresh }, now), false);
+  assert.equal(canReprocess({ status: "pending", processing_started_at: null, updated_at: stale }, now), true, "stuck in pending");
+});
+
+test("adminRoute: auth service unreachable → 503 with a retry hint, not 401", async () => {
+  const route = createAdminRoute(async () => {
+    throw new ServiceUnavailableError("Couldn't reach the sign-in service — try again");
+  })(async () => json({ ok: true }));
+  const r = await body(await route(req(same), ctx));
+  assert.equal(r.status, 503);
+  assert.deepEqual(r.json, { ok: false, error: "Couldn't reach the sign-in service — try again" });
+});
+
+test("isTransientAuthError: network/timeout/5xx ✓, real auth failures ✗", () => {
+  assert.equal(isTransientAuthError({ name: "AuthRetryableFetchError", status: 0 }), true);
+  assert.equal(isTransientAuthError({ name: "PostgrestError", code: "", status: 0 }), true);
+  assert.equal(isTransientAuthError({ name: "AuthApiError", status: 503 }), true);
+  assert.equal(isTransientAuthError({ name: "AuthSessionMissingError", status: 400 }), false);
+  assert.equal(isTransientAuthError({ name: "AuthApiError", status: 403, code: "bad_jwt" }), false);
+  assert.equal(isTransientAuthError(null), false);
 });

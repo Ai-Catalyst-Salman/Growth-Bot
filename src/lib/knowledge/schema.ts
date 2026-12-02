@@ -61,6 +61,7 @@ export type KnowledgeSource = {
   preview: string | null;
   metadata: { duration_s?: number; language?: string; original_filename?: string };
   created_at: string;
+  updated_at: string;
   processing_started_at: string | null;
   indexed_at: string | null;
 };

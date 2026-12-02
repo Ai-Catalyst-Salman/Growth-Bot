@@ -28,10 +28,15 @@ function isBusy(s: KnowledgeSource) {
   return s.status === "pending" || s.status === "processing";
 }
 
+/** Mirrors canReprocess() in lib/knowledge/pipeline.ts (the server re-checks). */
 function canRetry(s: KnowledgeSource, now: number) {
   if (s.status === "failed") return true;
-  return s.status === "processing" && !!s.processing_started_at && now - Date.parse(s.processing_started_at) > STALE_PROCESSING_MS;
+  const since = s.status === "processing" ? s.processing_started_at : s.status === "pending" ? s.updated_at : null;
+  return !!since && now - Date.parse(since) > STALE_PROCESSING_MS;
 }
+
+/** Previews are cached per status, so a transcript appears once a voice note finishes. */
+const previewKey = (s: KnowledgeSource) => `${s.id}:${s.status}`;
 
 function StatusPill({ status }: { status: KnowledgeStatus }) {
   const map: Record<KnowledgeStatus, [string, string, string]> = {
@@ -46,6 +51,17 @@ function StatusPill({ status }: { status: KnowledgeStatus }) {
       <span className={cn("h-1.5 w-1.5 rounded-full", dot)} />
       {label}
     </span>
+  );
+}
+
+function PreviewText({ source, text, loaded }: { source: KnowledgeSource; text: string | null | undefined; loaded: boolean }) {
+  if (!loaded) return <>{source.status === "pending" ? "Queued — the preview appears once processing starts." : "Loading…"}</>;
+  if (!text) return <>{source.source_type === "voice_note" ? "Not transcribed yet." : "No text."}</>;
+  return (
+    <>
+      {text}
+      {text.length >= 400 && <span className="text-muted"> …</span>}
+    </>
   );
 }
 
@@ -83,12 +99,12 @@ export function SourcesTable({ sources }: { sources: KnowledgeSource[] }) {
   async function toggle(s: KnowledgeSource) {
     const next = open === s.id ? null : s.id;
     setOpen(next);
-    if (next && !(s.id in previews) && s.status !== "pending") {
+    const key = previewKey(s);
+    if (next && !(key in previews) && s.status !== "pending") {
       try {
         const body = await callApi(`/api/admin/knowledge/sources/${s.id}`, "GET");
-        setPreviews((p) => ({ ...p, [s.id]: body.data?.preview ?? null }));
+        setPreviews((p) => ({ ...p, [key]: body.data?.preview ?? null }));
       } catch (err) {
-        setPreviews((p) => ({ ...p, [s.id]: null }));
         setStatus({ kind: "error", text: err instanceof Error ? err.message : "Could not load preview" });
       }
     }
@@ -227,12 +243,7 @@ export function SourcesTable({ sources }: { sources: KnowledgeSource[] }) {
                             {s.mime_type && <Chip>{s.mime_type}</Chip>}
                           </div>
                           <p className="max-h-48 overflow-y-auto text-sm leading-relaxed whitespace-pre-wrap text-foreground/85">
-                            {!(s.id in previews)
-                              ? s.status === "pending"
-                                ? "Queued — the preview appears once processing starts."
-                                : "Loading…"
-                              : (previews[s.id] ?? (s.source_type === "voice_note" ? "Not transcribed yet." : "No text."))}
-                            {previews[s.id] && previews[s.id]!.length >= 400 && <span className="text-muted"> …</span>}
+                            <PreviewText source={s} text={previews[previewKey(s)]} loaded={previewKey(s) in previews} />
                           </p>
                         </td>
                       </tr>

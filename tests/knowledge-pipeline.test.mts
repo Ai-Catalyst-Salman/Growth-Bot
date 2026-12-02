@@ -20,7 +20,15 @@ function fakeDeps(over: Record<string, unknown> = {}) {
 
   const deps = {
     async findByHash(col: "content_hash" | "file_hash", hash: string) {
-      for (const r of rows.values()) if (r[col] === hash) return { id: r.id, title: r.title as string, status: r.status as string };
+      for (const r of rows.values())
+        if (r[col] === hash)
+          return {
+            id: r.id,
+            title: r.title as string,
+            status: r.status as string,
+            processing_started_at: (r.processing_started_at as string) ?? null,
+            updated_at: r.updated_at as string,
+          };
       return null;
     },
     async insertSource(row: Record<string, unknown>) {
@@ -30,7 +38,7 @@ function fakeDeps(over: Record<string, unknown> = {}) {
         }
       }
       const id = randomUUID();
-      rows.set(id, { ...row, id, storage_path: null, chunk_count: 0, error: null });
+      rows.set(id, { ...row, id, storage_path: null, chunk_count: 0, error: null, updated_at: new Date().toISOString() });
       return id;
     },
     async updateSource(id: string, patch: Record<string, unknown>) {
@@ -116,6 +124,30 @@ test("retries a failed duplicate instead of rejecting", async () => {
   await f.deps.updateSource(a.id, { status: "failed", error: "x" });
   const b = await createSource(f.deps, { kind: "manual", title: "A again", sourceTag: "sop", text: "same text" }, USER);
   assert.deepEqual(b, { id: a.id, reused: true });
+});
+
+test("reuses a duplicate stuck in pending instead of blocking the re-upload", async () => {
+  const f = fakeDeps();
+  const a = await createSource(f.deps, { kind: "manual", title: "A", sourceTag: "sop", text: "stuck text" }, USER);
+  await f.deps.updateSource(a.id, { updated_at: new Date(Date.now() - 11 * 60 * 1000).toISOString() });
+  const b = await createSource(f.deps, { kind: "manual", title: "A", sourceTag: "sop", text: "stuck text" }, USER);
+  assert.deepEqual(b, { id: a.id, reused: true });
+});
+
+test("a fresh pending duplicate is still rejected", async () => {
+  const f = fakeDeps();
+  await createSource(f.deps, { kind: "manual", title: "A", sourceTag: "sop", text: "queued text" }, USER);
+  await assert.rejects(createSource(f.deps, { kind: "manual", title: "B", sourceTag: "sop", text: "queued text" }, USER), /Already in your knowledge base/);
+});
+
+test("text files over 200,000 characters are rejected like pasted text", async () => {
+  const f = fakeDeps();
+  const big = "word ".repeat(40_001); // 200,005 chars after normalisation
+  await assert.rejects(
+    createSource(f.deps, { kind: "text_file", sourceTag: "whatsapp", filename: "chat.txt", text: big, bytes: new TextEncoder().encode(big) }, USER),
+    (e: Error) => e instanceof UserError && /200,000 characters/.test(e.message),
+  );
+  assert.equal(f.rows.size, 0);
 });
 
 test("empty text after cleaning → UserError, nothing inserted", async () => {

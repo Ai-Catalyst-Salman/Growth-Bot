@@ -2,16 +2,29 @@ import "server-only";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { missingEnv } from "@/lib/env";
+import { ServiceUnavailableError, isTransientAuthError } from "@/lib/auth-errors";
 
 export type AdminUser = { id: string; email: string | null };
 
-/** Returns the admin user, or null if signed out / not an admin. Never throws on auth. */
+/**
+ * Returns the admin user, or null if signed out / not an admin.
+ * Throws ServiceUnavailableError when Supabase can't be reached (network, timeout, 5xx),
+ * so callers show "try again" instead of a misleading "not authorized".
+ */
 export async function getAdmin(): Promise<AdminUser | null> {
   const supabase = await createClient();
   const { data, error } = await supabase.auth.getUser(); // verified against Supabase Auth
-  if (error || !data.user) return null;
-  const { data: isAdmin, error: rpcError } = await supabase.rpc("is_admin");
-  if (rpcError || isAdmin !== true) return null;
+  if (error) {
+    if (isTransientAuthError(error)) throw new ServiceUnavailableError();
+    return null;
+  }
+  if (!data.user) return null;
+  const res = await supabase.rpc("is_admin");
+  if (res.error) {
+    if (isTransientAuthError({ ...res.error, name: "PostgrestError", status: res.status })) throw new ServiceUnavailableError();
+    return null;
+  }
+  if (res.data !== true) return null;
   return { id: data.user.id, email: data.user.email ?? null };
 }
 

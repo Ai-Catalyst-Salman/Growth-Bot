@@ -1,5 +1,6 @@
 import "server-only";
 import { ZodError } from "zod";
+import { ServiceUnavailableError } from "./auth-errors.ts";
 import { UserError } from "./knowledge/pipeline.ts";
 import type { ActionResult } from "./settings-schema.ts";
 
@@ -56,6 +57,7 @@ export function createAdminRoute(getAdmin: () => Promise<RouteAdmin | null>) {
         return await handler(req, { admin, params });
       } catch (err) {
         if (err instanceof UserError) return json({ ok: false, error: err.message }, 400);
+        if (err instanceof ServiceUnavailableError) return json({ ok: false, error: err.message }, 503);
         if (err instanceof ZodError) return json({ ok: false, error: err.issues[0]?.message ?? "Invalid input" }, 400);
         const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
         console.error("[api]", req.method, new URL(req.url).pathname, redactSecrets(detail));
