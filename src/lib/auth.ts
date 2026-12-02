@@ -2,7 +2,7 @@ import "server-only";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { missingEnv } from "@/lib/env";
-import { ServiceUnavailableError, isTransientAuthError } from "@/lib/auth-errors";
+import { ServiceUnavailableError, classifyAdmin, isTransientAuthError } from "@/lib/auth-errors";
 
 export type AdminUser = { id: string; email: string | null };
 
@@ -34,6 +34,18 @@ export async function requireAdmin(): Promise<AdminUser> {
   const admin = await getAdmin();
   if (!admin) redirect("/login?error=not_admin");
   return admin;
+}
+
+/**
+ * For pages that should stay up during a Supabase outage: like requireAdmin(), but returns
+ * "unavailable" (render an outage card) instead of throwing — in production Next hides
+ * server error messages, so the error boundary can't tell an outage apart.
+ */
+export async function requireAdminOrOutage(): Promise<AdminUser | "unavailable"> {
+  if (missingEnv().length) redirect("/setup");
+  const result = await classifyAdmin(getAdmin);
+  if (result === null) redirect("/login?error=not_admin");
+  return result;
 }
 
 /** For Server Actions: throws instead of redirecting so the caller gets a clean error. */

@@ -1,0 +1,45 @@
+import "server-only";
+import { getRuntimeConfig, listIntegrationsPublic } from "@/lib/config";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { assemble, type Overview, type Settled } from "./overview-core.ts";
+
+export type { Overview } from "./overview-core.ts";
+
+/**
+ * Command Center data. Call ONLY after the admin check (service-role client).
+ * Every query is a head count or a tiny metadata select — never content_text or secrets.
+ * Queries run in parallel; any that fail become "unavailable" in the result instead of throwing.
+ */
+export async function getOverview(): Promise<Overview> {
+  const db = createAdminClient();
+  const now = new Date().toISOString();
+  const head = (table: string) => db.from(table).select("id", { count: "exact", head: true });
+
+  const queries = {
+    kbTotal: head("raw_inputs"),
+    kbIndexed: head("raw_inputs").eq("status", "indexed"),
+    kbInFlight: head("raw_inputs").in("status", ["pending", "processing"]),
+    kbFailed: head("raw_inputs").eq("status", "failed"),
+    vecTotal: head("document_chunks"),
+    vecManual: head("document_chunks").eq("metadata->>source_type", "manual"),
+    vecText: head("document_chunks").eq("metadata->>source_type", "text_file"),
+    vecVoice: head("document_chunks").eq("metadata->>source_type", "voice_note"),
+    rules: head("knowledge_rules"),
+    live: head("live_updates").eq("is_active", true).lte("starts_at", now).or(`expires_at.is.null,expires_at.gt."${now}"`),
+    persona: db.from("persona_config").select("name, version, guardrails").eq("is_active", true).limit(1).maybeSingle(),
+    recent: db
+      .from("raw_inputs")
+      .select("id, title, source_type, status, chunk_count, created_at")
+      .order("created_at", { ascending: false })
+      .limit(5),
+  };
+
+  const keys = Object.keys(queries) as (keyof typeof queries)[];
+  const [results, integrations, runtime] = await Promise.all([
+    Promise.allSettled(keys.map((k) => queries[k])),
+    listIntegrationsPublic(),
+    getRuntimeConfig(),
+  ]);
+  const settled = Object.fromEntries(keys.map((k, i) => [k, results[i]])) as unknown as Settled;
+  return assemble(settled, { integrations, runtime });
+}
