@@ -398,6 +398,78 @@ create policy "raw-sources admin delete" on storage.objects
   for delete to authenticated
   using (bucket_id = 'raw-sources' and (select public.is_admin()));
 
+-- =============================================================================
+-- Stage 2A — Knowledge base ingestion (idempotent; safe to re-run)
+--   * source tag, dedupe hashes, chunk bookkeeping on raw_inputs
+--   * status: pending → processing → indexed | failed  ('processed' renamed to 'indexed')
+--   * replace_document_chunks(): swaps a source's chunks + marks it indexed in ONE
+--     transaction, so a failed embedding run can never leave half-written knowledge.
+-- =============================================================================
+alter table public.raw_inputs add column if not exists source_tag            text not null default 'other';
+alter table public.raw_inputs add column if not exists content_hash          text;   -- sha256 of normalised text
+alter table public.raw_inputs add column if not exists file_hash             text;   -- sha256 of uploaded bytes
+alter table public.raw_inputs add column if not exists original_filename     text;   -- sanitised; display only
+alter table public.raw_inputs add column if not exists chunk_count           integer not null default 0;
+alter table public.raw_inputs add column if not exists indexed_at            timestamptz;
+alter table public.raw_inputs add column if not exists processing_started_at timestamptz;
+
+alter table public.raw_inputs drop constraint if exists raw_inputs_source_tag_check;
+alter table public.raw_inputs add constraint raw_inputs_source_tag_check
+  check (source_tag in ('whatsapp','slack','granola','sop','email','meeting','other'));
+
+-- Drop the old status check BEFORE migrating values, then re-add with 'indexed'.
+alter table public.raw_inputs drop constraint if exists raw_inputs_status_check;
+update public.raw_inputs set status = 'indexed' where status = 'processed';
+alter table public.raw_inputs add constraint raw_inputs_status_check
+  check (status in ('pending','processing','indexed','failed'));
+
+-- Identical content is never stored (or embedded) twice.
+create unique index if not exists uq_raw_inputs_content_hash on public.raw_inputs (content_hash) where content_hash is not null;
+create unique index if not exists uq_raw_inputs_file_hash    on public.raw_inputs (file_hash)    where file_hash is not null;
+create index if not exists idx_raw_inputs_created on public.raw_inputs (created_at desc);
+
+create or replace function public.replace_document_chunks(
+  p_raw_input_id uuid,
+  p_model        text,
+  p_chunks       jsonb   -- [{chunk_index, content, token_count, embedding: "[0.1,...]", metadata}]
+)
+returns integer
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  n integer;
+begin
+  perform 1 from public.raw_inputs where id = p_raw_input_id for update;
+  if not found then
+    raise exception 'raw input not found: %', p_raw_input_id using errcode = 'P0002';
+  end if;
+  if jsonb_typeof(p_chunks) is distinct from 'array' or jsonb_array_length(p_chunks) = 0 then
+    raise exception 'p_chunks must be a non-empty JSON array' using errcode = '22023';
+  end if;
+
+  delete from public.document_chunks where raw_input_id = p_raw_input_id;
+
+  insert into public.document_chunks
+    (raw_input_id, chunk_index, content, token_count, embedding, embedding_model, metadata)
+  select p_raw_input_id, x.chunk_index, x.content, x.token_count,
+         x.embedding::extensions.vector(768), p_model, coalesce(x.metadata, '{}'::jsonb)
+  from jsonb_to_recordset(p_chunks)
+       as x(chunk_index integer, content text, token_count integer, embedding text, metadata jsonb);
+  get diagnostics n = row_count;
+
+  update public.raw_inputs
+     set status = 'indexed', chunk_count = n, indexed_at = now(), error = null
+   where id = p_raw_input_id;
+
+  return n;
+end;
+$$;
+
+revoke all on function public.replace_document_chunks(uuid, text, jsonb) from public, anon, authenticated;
+grant execute on function public.replace_document_chunks(uuid, text, jsonb) to service_role;
+
 -- -----------------------------------------------------------------------------
 -- Server (service_role) access. Newer Supabase projects don't auto-grant table
 -- privileges, so grant explicitly. service_role bypasses RLS and is only ever
