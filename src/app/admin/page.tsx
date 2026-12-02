@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { requireAdminOrOutage } from "@/lib/auth";
+import { isOutageError } from "@/lib/auth-errors";
 import { redactSecrets } from "@/lib/api-core";
 import { getOverview, type OverviewData } from "@/lib/overview";
 import { buttonStyles } from "@/components/ui";
@@ -45,7 +46,8 @@ async function CommandCenterContent() {
   try {
     o = await getOverview();
   } catch (err) {
-    // Config/integration reads failed (Supabase unreachable). Log safely, show the outage card.
+    // Only a real outage gets the outage card; setup errors / bugs go to error.tsx with their cause.
+    if (!isOutageError(err)) throw err;
     console.error("[overview]", redactSecrets(err instanceof Error ? `${err.name}: ${err.message}` : String(err)));
     return <OutageCard />;
   }

@@ -124,3 +124,18 @@ test('classifyAdmin maps ServiceUnavailableError → "unavailable", null → nul
     /boom/,
   );
 });
+
+test("isOutageError: network-shaped failures ✓, setup/code errors ✗", async () => {
+  const { isOutageError } = await import("../src/lib/auth-errors.ts");
+  assert.equal(isOutageError(new ServiceUnavailableError()), true);
+  assert.equal(isOutageError(new TypeError("fetch failed")), true);
+  assert.equal(isOutageError(new Error("config_version read failed: TypeError: fetch failed")), true);
+  const timeout = new Error("The operation was aborted due to timeout");
+  timeout.name = "TimeoutError";
+  assert.equal(isOutageError(timeout), true);
+  assert.equal(isOutageError(new Error("system_settings read failed: connect ECONNREFUSED 1.2.3.4:443")), true);
+  assert.equal(isOutageError(new Error("Tables not found. Run supabase/schema.sql in the Supabase SQL Editor.")), false);
+  assert.equal(isOutageError(new Error("Database permission denied for the server key. Run the 'grant ... to service_role' block")), false);
+  assert.equal(isOutageError(new TypeError("Cannot read properties of undefined (reading 'slack')")), false);
+  assert.equal(isOutageError("weird"), false);
+});

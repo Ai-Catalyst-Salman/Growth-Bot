@@ -28,3 +28,17 @@ export function isTransientAuthError(err: MaybeError): boolean {
   if (err.name === "AuthRetryableFetchError") return true; // supabase-js: fetch failed / aborted
   return typeof err.status === "number" && (err.status === 0 || err.status >= 500);
 }
+
+const NETWORK_MESSAGE = /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up|network/i;
+
+/**
+ * True only for failures that look like Supabase being unreachable (network, timeout, outage).
+ * Setup problems (missing tables, missing grants) and code bugs return false, so they reach the
+ * error page with their real cause instead of a misleading "brief network issue".
+ */
+export function isOutageError(err: unknown): boolean {
+  if (err instanceof ServiceUnavailableError) return true;
+  if (!(err instanceof Error)) return false;
+  if (err.name === "TimeoutError" || err.name === "AbortError") return true;
+  return NETWORK_MESSAGE.test(err.message);
+}

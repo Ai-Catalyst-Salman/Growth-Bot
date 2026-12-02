@@ -34,14 +34,15 @@ export function ActivityFeed({ recent, now }: { recent: Overview["recent"]; now:
           {recent.map((r) => (
             <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 sm:flex-nowrap">
               <Chip className="w-[74px] justify-center">{TYPE_LABEL[r.source_type] ?? r.source_type}</Chip>
-              <span className="min-w-0 flex-1 truncate text-sm font-medium" title={r.title}>
+              {/* Phones: title on its own full-width line first; metadata wraps beneath it. */}
+              <span className="order-first min-w-0 basis-full truncate text-sm font-medium sm:order-none sm:basis-auto sm:flex-1" title={r.title}>
                 {r.title}
               </span>
               <StatusPill status={r.status} />
-              <span className="w-[72px] text-right text-xs text-muted tabular-nums">
+              <span className="text-xs text-muted tabular-nums sm:w-[72px] sm:text-right">
                 {r.status === "indexed" ? `${r.chunk_count} ${r.chunk_count === 1 ? "chunk" : "chunks"}` : "—"}
               </span>
-              <span className="w-[70px] text-right text-xs whitespace-nowrap text-muted">{timeAgo(r.created_at, now)}</span>
+              <span className="text-xs whitespace-nowrap text-muted sm:w-[70px] sm:text-right">{timeAgo(r.created_at, now)}</span>
             </li>
           ))}
         </ul>
