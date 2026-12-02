@@ -1,36 +1,49 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Vaishnavi Brain OS
 
-## Getting Started
+Next.js 16 (App Router, Cache Components) + TypeScript + Tailwind 4 + Supabase Postgres/pgvector.
 
-First, run the development server:
+**Zero-code admin control:** only four bootstrap values live in `.env.local`. Every API key, external
+DB/API/webhook, model choice, Slack behaviour and persona rule is managed from **Admin → Settings &
+Integrations**, stored in Supabase, encrypted at rest (AES-256-GCM) and applied without a redeploy.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+## Setup
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+1. **Env** — `cp .env.example .env.local` and fill in the Supabase URL, anon key, service-role key, and
+   a fresh encryption key:
+   ```bash
+   node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+   ```
+   Back up `APP_ENCRYPTION_KEY` — if it's lost, saved secrets can't be decrypted (just re-enter them).
+2. **Database** — Supabase Dashboard → SQL Editor → paste and run `supabase/schema.sql` (safe to re-run).
+3. **Admin user** — Supabase Dashboard → Authentication → Users → *Add user* (email + password), then in SQL Editor:
+   ```sql
+   insert into public.admins (user_id, note)
+   select id, 'owner' from auth.users where email = 'you@example.com'
+   on conflict do nothing;
+   ```
+   Consider disabling public sign-ups (Authentication → Providers → Email) since only admins use this app.
+4. `npm run dev` → http://localhost:3000 → sign in → **Settings & Integrations**.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## How config works
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Piece | Where |
+|---|---|
+| Encryption (AES-256-GCM, per-row AAD) | `src/lib/crypto.ts` |
+| Runtime config loader + cache | `src/lib/config.ts` |
+| Settings / provider schemas (shared) | `src/lib/settings-schema.ts` |
+| Connection testers + SSRF guard | `src/lib/integrations/` |
+| Admin server actions | `src/app/admin/settings/actions.ts` |
+| Session refresh + /admin gate | `src/proxy.ts` (Next 16's replacement for middleware) |
 
-## Learn More
+- Server code reads config via `getRuntimeConfig()`, `getSettings("slack")`, `getSecret("gemini", "api_key")`
+  or `getIntegrationSecrets(id)`.
+- Cache: saves invalidate the local cache instantly; other server instances detect changes through
+  `config_version` (bumped by DB triggers) within ~2 s.
+- Secrets never reach the browser: `secret_ciphertext` columns aren't even selectable by the
+  `authenticated` role; the UI only receives masked previews.
+- Every page and server action re-checks `is_admin()` on the server — the proxy is only a redirect convenience.
+- Custom integration endpoints/hosts that resolve to private/internal IPs are blocked (SSRF guard).
 
-To learn more about Next.js, take a look at the following resources:
+## Scripts
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+`npm run dev` · `npm run build` · `npm run typecheck` · `npm run lint` · `npm test` (crypto tests)
