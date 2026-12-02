@@ -44,6 +44,27 @@ Integrations**, stored in Supabase, encrypted at rest (AES-256-GCM) and applied 
 - Every page and server action re-checks `is_admin()` on the server — the proxy is only a redirect convenience.
 - Custom integration endpoints/hosts that resolve to private/internal IPs are blocked (SSRF guard).
 
+## Knowledge base (Stage 2A)
+
+**Admin → Knowledge base** (`/admin/knowledge`) ingests pasted text, `.txt` files (≤ 2 MB) and voice notes
+(`.mp3 .wav .m4a .webm .ogg`, ≤ 25 MB). Requires **Google Gemini** (embeddings) and, for voice, **Groq**
+(Whisper `whisper-large-v3-turbo`) to be switched **on** in Settings & Integrations.
+
+Flow: validate (content-based: strict UTF-8 / audio magic bytes) → SHA-256 dedupe → private `raw-sources`
+bucket at `{type}/{yyyy}/{mm}/{uuid}.{ext}` → *(voice)* transcribe → normalise → ~800-char chunks with
+~150-char overlap → Gemini `batchEmbedContents` (768-dim, retry/backoff) → `replace_document_chunks()` swaps
+the chunks and marks the source `indexed` in one transaction. Any failure marks it `failed` with a safe
+message and leaves existing chunks untouched; failed (or > 10 min stuck) sources can be retried.
+
+| Piece | Where |
+|---|---|
+| Chunker / normaliser | `src/lib/knowledge/text.ts` |
+| Upload validation, hashing, storage paths | `src/lib/knowledge/files.ts` |
+| Gemini embeddings + Groq transcription, retry | `src/lib/knowledge/providers.ts`, `retry.ts` |
+| Pipeline (create / process / delete) | `src/lib/knowledge/pipeline.ts` (+ real wiring in `deps.ts`) |
+| Admin API (origin check, admin check, safe errors) | `src/lib/api-core.ts`, `src/app/api/admin/knowledge/*` |
+| Live checks | `node --env-file=.env.local scripts/verify-kb-schema.mjs [--stats] [--probe "question"]` |
+
 ## Scripts
 
-`npm run dev` · `npm run build` · `npm run typecheck` · `npm run lint` · `npm test` (crypto tests)
+`npm run dev` · `npm run build` · `npm run typecheck` · `npm run lint` · `npm test` (crypto, chunker, file validation, providers, pipeline, API guard)
