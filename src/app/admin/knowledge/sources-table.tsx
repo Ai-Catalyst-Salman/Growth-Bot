@@ -3,7 +3,8 @@
 import { Fragment, useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Card, CardHeader, Chip, Notice, cn } from "@/components/ui";
-import { SOURCE_TAG_LABELS, STALE_PROCESSING_MS, type KnowledgeSource, type KnowledgeStatus } from "@/lib/knowledge/schema";
+import { SOURCE_TAG_LABELS, STALE_PROCESSING_MS, type KnowledgeSource } from "@/lib/knowledge/schema";
+import { StatusPill } from "./status-pill";
 
 const POLL_MS = 3000;
 
@@ -37,22 +38,6 @@ function canRetry(s: KnowledgeSource, now: number) {
 
 /** Previews are cached per status, so a transcript appears once a voice note finishes. */
 const previewKey = (s: KnowledgeSource) => `${s.id}:${s.status}`;
-
-function StatusPill({ status }: { status: KnowledgeStatus }) {
-  const map: Record<KnowledgeStatus, [string, string, string]> = {
-    indexed: ["indexed", "bg-emerald-400/10 text-emerald-300 ring-emerald-400/35", "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"],
-    processing: ["processing", "bg-accent/10 text-violet-200 ring-accent/35", "bg-accent-2 animate-pulse"],
-    pending: ["queued", "bg-accent/10 text-violet-200 ring-accent/35", "bg-accent animate-pulse"],
-    failed: ["failed", "bg-red-400/10 text-red-300 ring-red-400/40", "bg-red-400"],
-  };
-  const [label, cls, dot] = map[status];
-  return (
-    <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-mono text-[11px] font-medium tracking-wide uppercase ring-1 ring-inset", cls)}>
-      <span className={cn("h-1.5 w-1.5 rounded-full", dot)} />
-      {label}
-    </span>
-  );
-}
 
 function PreviewText({ source, text, loaded }: { source: KnowledgeSource; text: string | null | undefined; loaded: boolean }) {
   if (!loaded) return <>{source.status === "pending" ? "Queued — the preview appears once processing starts." : "Loading…"}</>;

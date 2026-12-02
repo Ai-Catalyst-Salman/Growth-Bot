@@ -71,23 +71,24 @@ export function Chip({ children, tone = "default", className }: { children: Reac
   );
 }
 
-type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "ghost" | "danger" };
+type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant };
+
+/** Button look, reusable on links (e.g. quick actions) so they match real buttons exactly. */
+export function buttonStyles(variant: ButtonVariant = "primary", className?: string) {
+  return cn(
+    "inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition duration-150 outline-none focus-visible:ring-2 focus-visible:ring-accent-2/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-45",
+    variant === "primary" &&
+      "bg-brand-gradient text-white shadow-[0_0_0_1px_rgba(255,255,255,0.08)_inset,0_6px_20px_-6px_rgba(124,58,237,0.7)] hover:brightness-110 hover:shadow-[0_0_0_1px_rgba(255,255,255,0.12)_inset,0_8px_28px_-6px_rgba(6,182,212,0.55)] disabled:hover:brightness-100",
+    variant === "secondary" && "border border-border bg-white/[0.03] hover:border-border-strong hover:bg-white/[0.06]",
+    variant === "ghost" && "text-muted hover:bg-white/[0.05] hover:text-foreground",
+    variant === "danger" && "border border-red-500/40 text-red-400 hover:bg-red-500/10",
+    className,
+  );
+}
 
 export function Button({ variant = "primary", className, ...props }: ButtonProps) {
-  return (
-    <button
-      {...props}
-      className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition duration-150 outline-none focus-visible:ring-2 focus-visible:ring-accent-2/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-45",
-        variant === "primary" &&
-          "bg-brand-gradient text-white shadow-[0_0_0_1px_rgba(255,255,255,0.08)_inset,0_6px_20px_-6px_rgba(124,58,237,0.7)] hover:brightness-110 hover:shadow-[0_0_0_1px_rgba(255,255,255,0.12)_inset,0_8px_28px_-6px_rgba(6,182,212,0.55)] disabled:hover:brightness-100",
-        variant === "secondary" && "border border-border bg-white/[0.03] hover:border-border-strong hover:bg-white/[0.06]",
-        variant === "ghost" && "text-muted hover:bg-white/[0.05] hover:text-foreground",
-        variant === "danger" && "border border-red-500/40 text-red-400 hover:bg-red-500/10",
-        className,
-      )}
-    />
-  );
+  return <button {...props} className={buttonStyles(variant, className)} />;
 }
 
 const fieldClass =

@@ -3,16 +3,18 @@ import { getRuntimeConfig, listIntegrationsPublic } from "@/lib/config";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { assemble, type Overview, type Settled } from "./overview-core.ts";
 
-export type { Overview } from "./overview-core.ts";
+/** Overview plus the moment it was read (used for relative times — keeps render pure). */
+export type OverviewData = Overview & { asOf: number };
 
 /**
  * Command Center data. Call ONLY after the admin check (service-role client).
  * Every query is a head count or a tiny metadata select — never content_text or secrets.
  * Queries run in parallel; any that fail become "unavailable" in the result instead of throwing.
  */
-export async function getOverview(): Promise<Overview> {
+export async function getOverview(): Promise<OverviewData> {
   const db = createAdminClient();
-  const now = new Date().toISOString();
+  const asOf = Date.now();
+  const now = new Date(asOf).toISOString();
   const head = (table: string) => db.from(table).select("id", { count: "exact", head: true });
 
   const queries = {
@@ -41,5 +43,5 @@ export async function getOverview(): Promise<Overview> {
     getRuntimeConfig(),
   ]);
   const settled = Object.fromEntries(keys.map((k, i) => [k, results[i]])) as unknown as Settled;
-  return assemble(settled, { integrations, runtime });
+  return { ...assemble(settled, { integrations, runtime }), asOf };
 }

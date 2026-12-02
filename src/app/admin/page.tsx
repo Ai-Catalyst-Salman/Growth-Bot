@@ -1,76 +1,80 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { requireAdmin } from "@/lib/auth";
-import { getRuntimeConfig, listIntegrationsPublic } from "@/lib/config";
-import { Card, CardHeader, Chip, StatusBadge } from "@/components/ui";
+import { requireAdminOrOutage } from "@/lib/auth";
+import { redactSecrets } from "@/lib/api-core";
+import { getOverview, type OverviewData } from "@/lib/overview";
+import { buttonStyles } from "@/components/ui";
+import { ActivityFeed } from "./overview/activity-feed";
+import { KpiCards } from "./overview/kpi-cards";
+import { IntegrationsCard, RuntimeCard } from "./overview/ops-cards";
+import { OutageCard } from "./overview/outage-card";
+import { StageStrip } from "./overview/stage-strip";
 
-export default function AdminHome() {
+export default function CommandCenter() {
   return (
     <div className="space-y-6">
-      <header>
-        <p className="font-mono text-[11px] tracking-[0.14em] text-muted uppercase">Retrieval console</p>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-          <span className="text-brand-gradient">Overview</span>
-        </h1>
-        <p className="mt-1 text-sm text-muted">Live status of your runtime configuration.</p>
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="font-mono text-[11px] tracking-[0.14em] text-muted uppercase">Retrieval console</p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">
+            <span className="text-brand-gradient">Command Center</span>
+          </h1>
+          <p className="mt-1 text-sm text-muted">Growth Head Brain OS · what the assistant knows and how it&apos;s running, live.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/admin/knowledge" className={buttonStyles("primary")}>
+            + Add Knowledge
+          </Link>
+          <Link href="/admin/settings" className={buttonStyles("secondary")}>
+            Manage Integrations
+          </Link>
+        </div>
       </header>
-      <Suspense fallback={<div className="glass h-48 animate-pulse rounded-2xl" />}>
-        <OverviewContent />
+      <Suspense fallback={<Skeleton />}>
+        <CommandCenterContent />
       </Suspense>
     </div>
   );
 }
 
-async function OverviewContent() {
-  await requireAdmin();
-  const [integrations, cfg] = await Promise.all([listIntegrationsPublic(), getRuntimeConfig()]);
-  const anyConnected = integrations.some((i) => i.enabled && i.last_test_status === "ok");
+async function CommandCenterContent() {
+  const admin = await requireAdminOrOutage();
+  if (admin === "unavailable") return <OutageCard />;
 
+  let o: OverviewData;
+  try {
+    o = await getOverview();
+  } catch (err) {
+    // Config/integration reads failed (Supabase unreachable). Log safely, show the outage card.
+    console.error("[overview]", redactSecrets(err instanceof Error ? `${err.name}: ${err.message}` : String(err)));
+    return <OutageCard />;
+  }
   return (
-    <div className="grid gap-4 md:grid-cols-2">
-      <Card active={anyConnected}>
-        <CardHeader
-          title="Integrations"
-          right={
-            <Link href="/admin/settings" className="text-brand-gradient text-sm font-medium hover:brightness-125">
-              Manage
-            </Link>
-          }
-        />
-        <ul className="divide-y divide-border">
-          {integrations.map((i) => (
-            <li key={i.id} className="flex items-center justify-between gap-3 py-2.5">
-              <span className="truncate text-sm">{i.name}</span>
-              <StatusBadge status={i.last_test_status} off={!i.enabled} />
-            </li>
-          ))}
-        </ul>
-      </Card>
-      <Card>
-        <CardHeader title="Runtime" />
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-          <dt className="text-muted">Chat model</dt>
-          <dd className="min-w-0">
-            <Chip tone="accent">
-              {cfg.llm.provider} / {cfg.llm.model}
-            </Chip>
-          </dd>
-          <dt className="text-muted">Fallback</dt>
-          <dd className="min-w-0">
-            <Chip>{cfg.llm.fallback_provider === "none" ? "—" : `${cfg.llm.fallback_provider} / ${cfg.llm.fallback_model}`}</Chip>
-          </dd>
-          <dt className="text-muted">Embeddings</dt>
-          <dd className="flex min-w-0 flex-wrap gap-1.5">
-            <Chip>{cfg.embedding.model}</Chip>
-            <Chip tone="accent">{cfg.embedding.dimensions}d vectors</Chip>
-          </dd>
-          <dt className="text-muted">Slack</dt>
-          <dd className="font-mono text-[11px] leading-5 text-muted">
-            DM {cfg.slack.dm_enabled ? "on" : "off"} · @mention {cfg.slack.mention_enabled ? "on" : "off"} · grace{" "}
-            {cfg.slack.grace_window_channel_minutes}m channel / {cfg.slack.grace_window_dm_minutes}m DM
-          </dd>
-        </dl>
-      </Card>
+    <div className="space-y-6">
+      <KpiCards o={o} />
+      <StageStrip stages={o.stages} />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <IntegrationsCard integrations={o.integrations} />
+        <RuntimeCard runtime={o.runtime} slack={o.slack} />
+      </div>
+      <ActivityFeed recent={o.recent} now={o.asOf} />
+    </div>
+  );
+}
+
+function Skeleton() {
+  return (
+    <div className="space-y-6" aria-busy="true" aria-label="Loading command center">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="glass h-44 animate-pulse rounded-2xl" />
+        ))}
+      </div>
+      <div className="glass h-24 animate-pulse rounded-2xl" />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="glass h-52 animate-pulse rounded-2xl" />
+        <div className="glass h-52 animate-pulse rounded-2xl" />
+      </div>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { Suspense, type ReactNode } from "react";
-import { requireAdmin } from "@/lib/auth";
+import { requireAdminOrOutage } from "@/lib/auth";
 import { BRAND_NAME, LogoMark } from "@/components/ui";
 import { AdminNav } from "./admin-nav";
 import { signOut } from "./auth-actions";
@@ -30,7 +30,8 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
 }
 
 async function SignedInAs() {
-  const admin = await requireAdmin();
+  const admin = await requireAdminOrOutage();
+  if (admin === "unavailable") return <p className="text-xs text-amber-300/90">Sign-in service unreachable</p>;
   return (
     <form action={signOut} className="space-y-2">
       <p className="truncate font-mono text-[11px] text-muted" title={admin.email ?? undefined}>
