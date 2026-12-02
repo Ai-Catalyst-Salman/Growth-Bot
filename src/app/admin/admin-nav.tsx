@@ -6,10 +6,11 @@ import { cn } from "@/components/ui";
 
 const items = [
   { href: "/admin", label: "Overview" },
+  { href: "/admin/knowledge", label: "Knowledge base" },
   { href: "/admin/settings", label: "Settings & Integrations" },
 ] as const;
 
-const soon = ["Knowledge base", "Persona & guardrails", "Live updates", "Slack logs"];
+const soon = ["Persona & guardrails", "Live updates", "Slack logs"];
 
 export function AdminNav() {
   const pathname = usePathname();

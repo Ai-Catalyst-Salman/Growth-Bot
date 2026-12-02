@@ -1,0 +1,188 @@
+"use client";
+
+import { useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { Button, Card, CardHeader, Field, Input, Notice, Select, Textarea, cn } from "@/components/ui";
+import { AUDIO_EXTS, LIMITS, SOURCE_TAGS, SOURCE_TAG_LABELS, type SourceTag } from "@/lib/knowledge/schema";
+
+type Tab = "manual" | "text_file" | "voice_note";
+
+const TABS: { id: Tab; label: string; hint: string }[] = [
+  { id: "manual", label: "Paste text", hint: "SOPs, WhatsApp/Slack threads, Granola notes…" },
+  { id: "text_file", label: ".txt file", hint: "UTF-8 plain text, up to 2 MB" },
+  { id: "voice_note", label: "Voice note", hint: `${AUDIO_EXTS.map((e) => `.${e}`).join(" ")} · up to 25 MB · transcribed with Whisper` },
+];
+
+const AUDIO_ACCEPT = AUDIO_EXTS.map((e) => `.${e}`).join(",") + ",audio/*";
+
+function mb(bytes: number) {
+  return `${(bytes / 1024 / 1024).toFixed(bytes < 1024 * 1024 ? 2 : 1)} MB`;
+}
+
+export function IngestPanel({ geminiOn, groqOn }: { geminiOn: boolean; groqOn: boolean }) {
+  const router = useRouter();
+  const [tab, setTab] = useState<Tab>("manual");
+  const [title, setTitle] = useState("");
+  const [tag, setTag] = useState<SourceTag>("sop");
+  const [text, setText] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [pending, startTransition] = useTransition();
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const blockedReason = !geminiOn
+    ? "Turn on Google Gemini in Settings & Integrations first"
+    : tab === "voice_note" && !groqOn
+      ? "Turn on Groq in Settings & Integrations first (used for transcription)"
+      : null;
+
+  const fileCap = tab === "voice_note" ? LIMITS.audioBytes : LIMITS.textFileBytes;
+  const fileTooBig = file ? file.size > fileCap : false;
+  const canSubmit =
+    !pending && !blockedReason && (tab === "manual" ? title.trim().length > 0 && text.trim().length > 0 : Boolean(file) && !fileTooBig);
+
+  function switchTab(next: Tab) {
+    setTab(next);
+    setFile(null);
+    setStatus(null);
+    if (fileRef.current) fileRef.current.value = "";
+  }
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!canSubmit) return;
+    setStatus(null);
+    startTransition(async () => {
+      try {
+        let res: Response;
+        if (tab === "manual") {
+          res = await fetch("/api/admin/knowledge/text", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title, source_tag: tag, text }),
+          });
+        } else {
+          const form = new FormData();
+          form.set("kind", tab);
+          form.set("source_tag", tag);
+          if (title.trim()) form.set("title", title.trim());
+          form.set("file", file!);
+          res = await fetch("/api/admin/knowledge/upload", { method: "POST", body: form });
+        }
+        const body = (await res.json().catch(() => null)) as { ok: boolean; message?: string; error?: string } | null;
+        if (!res.ok || !body?.ok) {
+          setStatus({ kind: "error", text: body?.error ?? `Upload failed (HTTP ${res.status})` });
+          return;
+        }
+        setStatus({ kind: "ok", text: body.message ?? "Queued" });
+        setTitle("");
+        setText("");
+        setFile(null);
+        if (fileRef.current) fileRef.current.value = "";
+        router.refresh();
+      } catch {
+        setStatus({ kind: "error", text: "Request failed — check your connection and try again" });
+      }
+    });
+  }
+
+  return (
+    <Card>
+      <CardHeader title="Add knowledge" description={TABS.find((t) => t.id === tab)!.hint} />
+
+      <div role="tablist" aria-label="Source type" className="mb-5 inline-flex rounded-xl border border-border bg-black/30 p-1">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.id}
+            onClick={() => switchTab(t.id)}
+            className={cn(
+              "rounded-lg px-3.5 py-1.5 text-sm transition",
+              tab === t.id
+                ? "bg-gradient-to-r from-accent/25 to-accent-2/15 font-medium text-foreground ring-1 ring-inset ring-accent/30"
+                : "text-muted hover:text-foreground",
+            )}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      <form onSubmit={submit} className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-[1fr_200px]">
+          <Field label={tab === "manual" ? "Title" : "Title (optional — defaults to the file name)"} htmlFor="kb-title">
+            <Input
+              id="kb-title"
+              value={title}
+              maxLength={LIMITS.title}
+              required={tab === "manual"}
+              placeholder={tab === "manual" ? "e.g. Venue booking SOP" : "e.g. Client call — Sharma wedding"}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </Field>
+          <Field label="Source" htmlFor="kb-tag">
+            <Select id="kb-tag" value={tag} onChange={(e) => setTag(e.target.value as SourceTag)}>
+              {SOURCE_TAGS.map((t) => (
+                <option key={t} value={t}>
+                  {SOURCE_TAG_LABELS[t]}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+
+        {tab === "manual" ? (
+          <Field
+            label="Text"
+            htmlFor="kb-text"
+            help={
+              <span className={cn(text.length > LIMITS.textChars && "text-red-300")}>
+                <span className="font-mono">
+                  {text.length.toLocaleString()} / {LIMITS.textChars.toLocaleString()}
+                </span>{" "}
+                characters
+              </span>
+            }
+          >
+            <Textarea
+              id="kb-text"
+              rows={10}
+              value={text}
+              maxLength={LIMITS.textChars}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="Paste the content here…"
+              className="font-sans"
+            />
+          </Field>
+        ) : (
+          <Field
+            label={tab === "voice_note" ? "Audio file" : "Text file"}
+            htmlFor="kb-file"
+            help={file ? <span className="font-mono">{`${file.name} · ${mb(file.size)}`}</span> : undefined}
+          >
+            <input
+              ref={fileRef}
+              id="kb-file"
+              type="file"
+              accept={tab === "voice_note" ? AUDIO_ACCEPT : ".txt,text/plain"}
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              className="block w-full cursor-pointer rounded-lg border border-dashed border-border-strong bg-black/20 p-3 text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-white/[0.08] file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-foreground hover:border-accent/50"
+            />
+          </Field>
+        )}
+
+        {fileTooBig && <Notice kind="error">{`This file is ${mb(file!.size)} — the limit is ${mb(fileCap)}.`}</Notice>}
+        {status && <Notice kind={status.kind}>{status.text}</Notice>}
+
+        <div className="flex items-center justify-end gap-3">
+          {blockedReason && <span className="text-xs text-muted">{blockedReason}</span>}
+          <Button type="submit" disabled={!canSubmit} title={blockedReason ?? undefined}>
+            {pending ? (tab === "manual" ? "Adding…" : "Uploading…") : tab === "manual" ? "Add to knowledge base" : "Upload & index"}
+          </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}

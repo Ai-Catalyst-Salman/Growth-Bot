@@ -1,0 +1,249 @@
+"use client";
+
+import { Fragment, useEffect, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { Button, Card, CardHeader, Chip, Notice, cn } from "@/components/ui";
+import { SOURCE_TAG_LABELS, STALE_PROCESSING_MS, type KnowledgeSource, type KnowledgeStatus } from "@/lib/knowledge/schema";
+
+const POLL_MS = 3000;
+
+const TYPE_LABEL: Record<KnowledgeSource["source_type"], string> = { manual: "paste", text_file: "txt", voice_note: "voice" };
+
+function formatBytes(n: number | null) {
+  if (n === null) return "—";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function timeAgo(iso: string, now: number) {
+  const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+function isBusy(s: KnowledgeSource) {
+  return s.status === "pending" || s.status === "processing";
+}
+
+function canRetry(s: KnowledgeSource, now: number) {
+  if (s.status === "failed") return true;
+  return s.status === "processing" && !!s.processing_started_at && now - Date.parse(s.processing_started_at) > STALE_PROCESSING_MS;
+}
+
+function StatusPill({ status }: { status: KnowledgeStatus }) {
+  const map: Record<KnowledgeStatus, [string, string, string]> = {
+    indexed: ["indexed", "bg-emerald-400/10 text-emerald-300 ring-emerald-400/35", "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"],
+    processing: ["processing", "bg-accent/10 text-violet-200 ring-accent/35", "bg-accent-2 animate-pulse"],
+    pending: ["queued", "bg-accent/10 text-violet-200 ring-accent/35", "bg-accent animate-pulse"],
+    failed: ["failed", "bg-red-400/10 text-red-300 ring-red-400/40", "bg-red-400"],
+  };
+  const [label, cls, dot] = map[status];
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-mono text-[11px] font-medium tracking-wide uppercase ring-1 ring-inset", cls)}>
+      <span className={cn("h-1.5 w-1.5 rounded-full", dot)} />
+      {label}
+    </span>
+  );
+}
+
+async function callApi(url: string, method: "GET" | "POST" | "DELETE") {
+  const res = await fetch(url, { method });
+  const body = (await res.json().catch(() => null)) as { ok: boolean; message?: string; error?: string; data?: { preview?: string | null } } | null;
+  if (!res.ok || !body?.ok) throw new Error(body?.error ?? `Request failed (HTTP ${res.status})`);
+  return body;
+}
+
+export function SourcesTable({ sources }: { sources: KnowledgeSource[] }) {
+  const router = useRouter();
+  const [now, setNow] = useState(() => Date.now());
+  const [open, setOpen] = useState<string | null>(null);
+  const [previews, setPreviews] = useState<Record<string, string | null>>({});
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [, startTransition] = useTransition();
+
+  const anyBusy = sources.some(isBusy);
+
+  // Poll while anything is queued/processing; also keeps relative times fresh.
+  useEffect(() => {
+    const id = setInterval(
+      () => {
+        setNow(Date.now());
+        if (anyBusy) router.refresh();
+      },
+      anyBusy ? POLL_MS : 60_000,
+    );
+    return () => clearInterval(id);
+  }, [anyBusy, router]);
+
+  async function toggle(s: KnowledgeSource) {
+    const next = open === s.id ? null : s.id;
+    setOpen(next);
+    if (next && !(s.id in previews) && s.status !== "pending") {
+      try {
+        const body = await callApi(`/api/admin/knowledge/sources/${s.id}`, "GET");
+        setPreviews((p) => ({ ...p, [s.id]: body.data?.preview ?? null }));
+      } catch (err) {
+        setPreviews((p) => ({ ...p, [s.id]: null }));
+        setStatus({ kind: "error", text: err instanceof Error ? err.message : "Could not load preview" });
+      }
+    }
+  }
+
+  function act(id: string, url: string, method: "POST" | "DELETE") {
+    setBusyId(id);
+    setStatus(null);
+    startTransition(async () => {
+      try {
+        const body = await callApi(url, method);
+        setStatus({ kind: "ok", text: body.message ?? "Done" });
+        setConfirmDelete(null);
+        if (method === "DELETE" && open === id) setOpen(null);
+        router.refresh();
+      } catch (err) {
+        setStatus({ kind: "error", text: err instanceof Error ? err.message : "Request failed" });
+      } finally {
+        setBusyId(null);
+      }
+    });
+  }
+
+  const indexed = sources.filter((s) => s.status === "indexed");
+  const totalChunks = indexed.reduce((n, s) => n + s.chunk_count, 0);
+
+  return (
+    <Card active={anyBusy}>
+      <CardHeader
+        title="Sources"
+        description="Everything the assistant can retrieve from. Click a row for the text / transcript preview."
+        right={
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Chip>{`${sources.length} sources`}</Chip>
+            <Chip tone="accent">{`${totalChunks} chunks · 768d`}</Chip>
+          </div>
+        }
+      />
+
+      {status && (
+        <div className="mb-4">
+          <Notice kind={status.kind}>{status.text}</Notice>
+        </div>
+      )}
+
+      {sources.length === 0 ? (
+        <p className="rounded-2xl border border-dashed border-border-strong bg-white/[0.02] px-4 py-8 text-center text-sm text-muted">
+          No sources yet — paste text, drop a .txt or upload a voice note above.
+        </p>
+      ) : (
+        <div className="-mx-5 overflow-x-auto">
+          <table className="w-full min-w-[720px] text-sm">
+            <thead>
+              <tr className="border-b border-border text-left font-mono text-[10px] tracking-[0.12em] text-muted uppercase">
+                <th className="px-5 py-2 font-medium">Title</th>
+                <th className="px-2 py-2 font-medium">Source</th>
+                <th className="px-2 py-2 font-medium">Status</th>
+                <th className="px-2 py-2 text-right font-medium">Chunks</th>
+                <th className="px-2 py-2 text-right font-medium">Size</th>
+                <th className="px-2 py-2 font-medium">Added</th>
+                <th className="px-5 py-2 text-right font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sources.map((s) => {
+                const expanded = open === s.id;
+                const working = busyId === s.id;
+                return (
+                  <Fragment key={s.id}>
+                    <tr
+                      className={cn("cursor-pointer border-b border-border/60 transition hover:bg-white/[0.03]", expanded && "bg-white/[0.03]")}
+                      onClick={() => toggle(s)}
+                    >
+                      <td className="max-w-[280px] px-5 py-3">
+                        <div className="flex items-center gap-2">
+                          <Chip>{TYPE_LABEL[s.source_type]}</Chip>
+                          <span className="truncate font-medium" title={s.title}>
+                            {s.title}
+                          </span>
+                        </div>
+                        {s.status === "failed" && s.error && <p className="mt-1 truncate text-xs text-red-300" title={s.error}>{s.error}</p>}
+                      </td>
+                      <td className="px-2 py-3">
+                        <Chip tone="accent">{SOURCE_TAG_LABELS[s.source_tag]}</Chip>
+                      </td>
+                      <td className="px-2 py-3">
+                        <StatusPill status={s.status} />
+                      </td>
+                      <td className="px-2 py-3 text-right font-mono text-xs">{s.status === "indexed" ? s.chunk_count : "—"}</td>
+                      <td className="px-2 py-3 text-right font-mono text-xs text-muted">{formatBytes(s.size_bytes)}</td>
+                      <td className="px-2 py-3 text-xs whitespace-nowrap text-muted">{timeAgo(s.created_at, now)}</td>
+                      <td className="px-5 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-1.5">
+                          {canRetry(s, now) && (
+                            <Button
+                              variant="secondary"
+                              className="px-2.5 py-1 text-xs"
+                              disabled={working}
+                              onClick={() => act(s.id, `/api/admin/knowledge/sources/${s.id}/reprocess`, "POST")}
+                            >
+                              {working ? "…" : "Retry"}
+                            </Button>
+                          )}
+                          {confirmDelete === s.id ? (
+                            <>
+                              <Button
+                                variant="danger"
+                                className="px-2.5 py-1 text-xs"
+                                disabled={working}
+                                onClick={() => act(s.id, `/api/admin/knowledge/sources/${s.id}`, "DELETE")}
+                              >
+                                {working ? "Deleting…" : "Yes, delete"}
+                              </Button>
+                              <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => setConfirmDelete(null)}>
+                                Cancel
+                              </Button>
+                            </>
+                          ) : (
+                            <Button variant="ghost" className="px-2.5 py-1 text-xs" onClick={() => setConfirmDelete(s.id)}>
+                              Delete
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                    {expanded && (
+                      <tr className="border-b border-border/60 bg-black/20">
+                        <td colSpan={7} className="px-5 py-4">
+                          <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[10px] tracking-[0.12em] text-muted uppercase">
+                              {s.source_type === "voice_note" ? "Transcript" : "Preview"}
+                            </span>
+                            {s.metadata.original_filename && <Chip>{s.metadata.original_filename}</Chip>}
+                            {typeof s.metadata.duration_s === "number" && <Chip>{`${Math.round(s.metadata.duration_s)} s`}</Chip>}
+                            {s.metadata.language && <Chip>{s.metadata.language}</Chip>}
+                            {s.mime_type && <Chip>{s.mime_type}</Chip>}
+                          </div>
+                          <p className="max-h-48 overflow-y-auto text-sm leading-relaxed whitespace-pre-wrap text-foreground/85">
+                            {!(s.id in previews)
+                              ? s.status === "pending"
+                                ? "Queued — the preview appears once processing starts."
+                                : "Loading…"
+                              : (previews[s.id] ?? (s.source_type === "voice_note" ? "Not transcribed yet." : "No text."))}
+                            {previews[s.id] && previews[s.id]!.length >= 400 && <span className="text-muted"> …</span>}
+                          </p>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
