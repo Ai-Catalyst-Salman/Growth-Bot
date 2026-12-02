@@ -42,7 +42,6 @@ export function IntegrationCard({ integration: i }: { integration: PublicIntegra
     Object.values(secrets).some((v) => v.trim()) ||
     Object.keys(base).some((k) => base[k] !== config[k]);
 
-  const status = !i.enabled ? "disabled" : i.last_test_status;
   const details = i.last_test_details as { latency_ms?: number };
 
   function onSave(e: React.FormEvent) {
@@ -70,20 +69,23 @@ export function IntegrationCard({ integration: i }: { integration: PublicIntegra
       () => testIntegration(i.id),
       (res) => {
         const r = res.data;
-        if (r) test.setStatus({ kind: r.ok ? "ok" : "error", text: `${r.message}${r.latencyMs ? ` · ${r.latencyMs} ms` : ""}` });
+        if (r) {
+          const hint = r.ok && !i.enabled ? " · turn it on and Save to use it" : "";
+          test.setStatus({ kind: r.ok ? "ok" : "error", text: `${r.message}${r.latencyMs ? ` · ${r.latencyMs} ms` : ""}${hint}` });
+        }
       },
     );
   }
 
   return (
-    <Card active={status === "ok"}>
+    <Card active={i.enabled && i.last_test_status === "ok"}>
       <form onSubmit={onSave} className="space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-base font-semibold">{i.name}</h3>
               <Chip>{def.label}</Chip>
-              <StatusBadge status={status} />
+              <StatusBadge status={i.last_test_status} off={!i.enabled} />
             </div>
             <p className="mt-0.5 text-sm text-muted">{def.description}</p>
             {i.last_tested_at && (
@@ -189,6 +191,9 @@ export function IntegrationCard({ integration: i }: { integration: PublicIntegra
           })}
         </div>
 
+        {!i.enabled && i.last_test_status === "ok" && !dirty && !test.status && (
+          <Notice kind="info">Connection works but this integration is switched off — turn it on and Save to use it.</Notice>
+        )}
         {save.status && <Notice kind={save.status.kind}>{save.status.text}</Notice>}
         {test.status && <Notice kind={test.status.kind}>{test.status.text}</Notice>}
         {del.status && <Notice kind={del.status.kind}>{del.status.text}</Notice>}

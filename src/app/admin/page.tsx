@@ -41,7 +41,7 @@ async function OverviewContent() {
           {integrations.map((i) => (
             <li key={i.id} className="flex items-center justify-between gap-3 py-2.5">
               <span className="truncate text-sm">{i.name}</span>
-              <StatusBadge status={i.enabled ? i.last_test_status : "disabled"} />
+              <StatusBadge status={i.last_test_status} off={!i.enabled} />
             </li>
           ))}
         </ul>

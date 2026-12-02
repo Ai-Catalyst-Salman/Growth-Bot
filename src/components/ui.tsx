@@ -158,12 +158,12 @@ export function Toggle({
   );
 }
 
-export function StatusBadge({ status }: { status: "ok" | "error" | "untested" | "disabled" }) {
+/** Connection-test result, plus a muted "· off" when the integration is switched off. */
+export function StatusBadge({ status, off }: { status: "ok" | "error" | "untested"; off?: boolean }) {
   const map = {
     ok: ["connected", "bg-emerald-400/10 text-emerald-300 ring-emerald-400/35", "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"],
     error: ["failed", "bg-red-400/10 text-red-300 ring-red-400/40", "bg-red-400 shadow-[0_0_8px_rgba(248,113,113,0.9)]"],
     untested: ["not tested", "bg-amber-400/10 text-amber-300 ring-amber-400/35", "bg-amber-400"],
-    disabled: ["disabled", "bg-white/[0.04] text-muted ring-border", "bg-zinc-500"],
   } as const;
   const [label, cls, dot] = map[status];
   return (
@@ -171,10 +171,13 @@ export function StatusBadge({ status }: { status: "ok" | "error" | "untested" | 
       className={cn(
         "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-mono text-[11px] font-medium tracking-wide uppercase ring-1 ring-inset",
         cls,
+        off && "opacity-80",
       )}
+      title={off ? "Switched off — not used at runtime" : undefined}
     >
       <span className={cn("h-1.5 w-1.5 rounded-full", dot)} />
       {label}
+      {off && <span className="text-muted">· off</span>}
     </span>
   );
 }
