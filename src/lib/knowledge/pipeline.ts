@@ -2,7 +2,7 @@ import "server-only";
 import { sanitizeFilename, sha256Hex, storagePathFor } from "./files.ts";
 import { TRANSCRIPTION_MODEL } from "./providers.ts";
 import { HttpError } from "./retry.ts";
-import type { KnowledgeSource, KnowledgeStatus, SourceTag, SourceType } from "./schema.ts";
+import { STALE_PROCESSING_MS, type KnowledgeSource, type KnowledgeStatus, type SourceTag, type SourceType } from "./schema.ts";
 import { chunkText, estimateTokens, normalizeText } from "./text.ts";
 
 /**
@@ -239,6 +239,13 @@ export async function processSource(deps: KnowledgeDeps, id: string): Promise<vo
       console.error("[knowledge] could not record failure", id, e2 instanceof Error ? e2.message : e2);
     }
   }
+}
+
+/** Failed sources, and ones stuck in "processing" past STALE_PROCESSING_MS, may be re-run. */
+export function canReprocess(row: Pick<SourceRow, "status" | "processing_started_at">, now = Date.now()): boolean {
+  if (row.status === "failed") return true;
+  if (row.status !== "processing" || !row.processing_started_at) return false;
+  return now - Date.parse(row.processing_started_at) > STALE_PROCESSING_MS;
 }
 
 export async function deleteSource(deps: KnowledgeDeps, id: string): Promise<{ storageWarning: boolean }> {
