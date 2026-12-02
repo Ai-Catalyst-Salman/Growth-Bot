@@ -44,6 +44,15 @@ Integrations**, stored in Supabase, encrypted at rest (AES-256-GCM) and applied 
 - Every page and server action re-checks `is_admin()` on the server — the proxy is only a redirect convenience.
 - Custom integration endpoints/hosts that resolve to private/internal IPs are blocked (SSRF guard).
 
+## Command Center (`/admin`)
+
+Live, read-only telemetry: knowledge sources (ready / in progress / failed), searchable memory chunks
+(split by paste / text file / voice), rules (Stage 2B), active persona + live updates (Stage 2C), a
+build-stage strip, connected services, runtime models and the 5 latest sources. Data comes from
+`src/lib/overview.ts` (head counts + tiny metadata selects, never document text or secrets) after the
+admin check; any failed query shows `—` instead of a fake number, and a Supabase outage shows an
+outage card instead of an error page (`requireAdminOrOutage()`).
+
 ## Knowledge base (Stage 2A)
 
 **Admin → Knowledge base** (`/admin/knowledge`) ingests pasted text, `.txt` files (≤ 2 MB) and voice notes
