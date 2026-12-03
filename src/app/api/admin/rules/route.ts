@@ -1,6 +1,6 @@
 import { adminRoute, json } from "@/lib/api";
 import { UserError } from "@/lib/knowledge/pipeline";
-import { manualRuleSchema, statusFilterSchema } from "@/lib/rules/core";
+import { manualRuleSchema, statusFilterSchema } from "@/lib/rules/schema";
 import { addManualRule, listRules } from "@/lib/rules/deps";
 
 /** GET ?status=pending|approved|rejected → { rules, counts } */

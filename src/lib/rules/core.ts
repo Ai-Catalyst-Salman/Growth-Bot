@@ -4,6 +4,7 @@ import { z } from "zod";
 import { sha256Hex } from "../knowledge/files.ts";
 import { friendlyError, UserError } from "../knowledge/pipeline.ts";
 import { STALE_PROCESSING_MS } from "../knowledge/schema.ts";
+import { clean, RULE_CATEGORIES, type RuleCategory } from "./schema.ts";
 
 /**
  * Stage 2B rule extraction + review. Pure logic; all I/O goes through RuleDeps (deps.ts).
@@ -12,31 +13,10 @@ import { STALE_PROCESSING_MS } from "../knowledge/schema.ts";
  * every extracted rule lands as "pending" for a human to approve.
  */
 
-export const RULE_CATEGORIES = ["vendor", "client", "pricing", "operations", "communication", "compliance", "other"] as const;
-export type RuleCategory = (typeof RULE_CATEGORIES)[number];
-export const RULE_STATUSES = ["pending", "approved", "rejected"] as const;
-export type RuleStatus = (typeof RULE_STATUSES)[number];
-export const PRIORITY = { normal: 0, high: 1 } as const;
-export type Priority = keyof typeof PRIORITY;
-
 const WINDOW_CHARS = 12_000;
 const MAX_WINDOWS = 20; // 240k chars — covers the 200k source cap plus chunk overlap
 const MAX_RULES_PER_WINDOW = 25;
 const MAX_RULES_PER_SOURCE = 100;
-
-export type Rule = {
-  id: string;
-  title: string;
-  rule_text: string;
-  category: RuleCategory | null;
-  priority: Priority;
-  status: RuleStatus;
-  evidence: string | null;
-  raw_input_id: string | null;
-  source_title: string | null;
-  created_at: string;
-  reviewed_at: string | null;
-};
 
 export type NewRule = { title: string; rule_text: string; category: RuleCategory; evidence: string; rule_hash: string };
 
@@ -51,9 +31,6 @@ export type RuleDeps = {
   replacePendingRules(id: string, rules: NewRule[]): Promise<number>;
   updateSource(id: string, patch: Record<string, unknown>): Promise<void>;
 };
-
-const CONTROL = /[\u0000-\u001F\u007F]/g;
-const clean = (s: string) => s.normalize("NFKC").replace(CONTROL, " ").replace(/\s+/g, " ").trim();
 
 /** Lowercase, no punctuation, single spaces — what "the same rule" means for dedupe. */
 export function normalizeRule(text: string): string {
@@ -166,22 +143,3 @@ export async function extractRules(deps: RuleDeps, id: string): Promise<void> {
     });
   }
 }
-
-// ---------------------------------------------------------------------------- review input
-
-const field = {
-  title: z.string().transform(clean).pipe(z.string().min(1).max(80)),
-  rule_text: z.string().transform(clean).pipe(z.string().min(3).max(400)),
-  category: z.enum(RULE_CATEGORIES),
-  priority: z.enum(["normal", "high"]),
-};
-
-export const manualRuleSchema = z.object({ ...field, priority: field.priority.default("high") }).strict();
-
-export const reviewSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("approve") }).strict(),
-  z.object({ action: z.literal("reject") }).strict(),
-  z.object({ action: z.literal("edit_approve"), ...field }).strict(),
-]);
-
-export const statusFilterSchema = z.enum(RULE_STATUSES);

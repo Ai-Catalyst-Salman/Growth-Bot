@@ -16,7 +16,7 @@ const SOURCE_COLS =
   "id, source_type, source_tag, title, status, content_text, content_hash, file_hash, storage_path, mime_type, original_filename, metadata, processing_started_at, updated_at";
 
 const LIST_COLS =
-  "id, source_type, source_tag, title, status, error, chunk_count, size_bytes, mime_type, metadata, original_filename, created_at, updated_at, processing_started_at, indexed_at";
+  "id, source_type, source_tag, title, status, error, chunk_count, size_bytes, mime_type, metadata, original_filename, created_at, updated_at, processing_started_at, indexed_at, rules_status, rules_error, rules_started_at, rules_extracted_at";
 
 function dbError(op: string, message: string): Error {
   return new Error(`Database ${op} failed: ${message}`);
@@ -125,6 +125,10 @@ export function createKnowledgeDeps(): KnowledgeDeps {
           updated_at: r.updated_at,
           processing_started_at: r.processing_started_at,
           indexed_at: r.indexed_at,
+          rules_status: r.rules_status,
+          rules_error: r.rules_error,
+          rules_started_at: r.rules_started_at,
+          rules_extracted_at: r.rules_extracted_at,
         };
         return source;
       });

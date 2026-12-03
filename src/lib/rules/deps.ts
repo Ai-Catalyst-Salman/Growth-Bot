@@ -3,9 +3,9 @@ import { getSecret, getSettings } from "@/lib/config";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { generateJson } from "../knowledge/providers.ts";
 import { UserError } from "../knowledge/pipeline.ts";
-import { PRIORITY, ruleHash, withFallback, type Priority, type Rule, type RuleDeps, type RuleStatus } from "./core.ts";
+import { ruleHash, withFallback, type RuleDeps } from "./core.ts";
+import { PRIORITY, type manualRuleSchema, type reviewSchema, type Rule, type RuleStatus } from "./schema.ts";
 import type { z } from "zod";
-import type { manualRuleSchema, reviewSchema } from "./core.ts";
 
 /** Real wiring (service role — callers must have checked admin first). */
 
@@ -101,7 +101,7 @@ export async function addManualRule(input: z.infer<typeof manualRuleSchema>, use
       title: input.title,
       rule_text: input.rule_text,
       category: input.category,
-      priority: PRIORITY[input.priority as Priority],
+      priority: PRIORITY[input.priority],
       rule_hash: ruleHash(input.rule_text),
       status: "approved",
       created_by: userId,

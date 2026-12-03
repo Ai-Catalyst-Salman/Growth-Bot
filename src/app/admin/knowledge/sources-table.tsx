@@ -26,7 +26,14 @@ function timeAgo(iso: string, now: number) {
 }
 
 function isBusy(s: KnowledgeSource) {
-  return s.status === "pending" || s.status === "processing";
+  return s.status === "pending" || s.status === "processing" || s.rules_status === "extracting";
+}
+
+/** Mirrors startExtraction() in lib/rules/core.ts (the server re-checks). */
+function canExtract(s: KnowledgeSource, now: number) {
+  if (s.status !== "indexed") return false;
+  if (s.rules_status !== "extracting") return true;
+  return !s.rules_started_at || now - Date.parse(s.rules_started_at) > STALE_PROCESSING_MS;
 }
 
 /** Mirrors canReprocess() in lib/knowledge/pipeline.ts (the server re-checks). */
@@ -171,6 +178,12 @@ export function SourcesTable({ sources }: { sources: KnowledgeSource[] }) {
                           </span>
                         </div>
                         {s.status === "failed" && s.error && <p className="mt-1 truncate text-xs text-red-300" title={s.error}>{s.error}</p>}
+                        {s.rules_status === "extracting" && <p className="mt-1 text-xs text-violet-200">Finding rules…</p>}
+                        {s.rules_status === "failed" && s.rules_error && (
+                          <p className="mt-1 truncate text-xs text-red-300" title={s.rules_error}>
+                            Rules: {s.rules_error}
+                          </p>
+                        )}
                       </td>
                       <td className="px-2 py-3">
                         <Chip tone="accent">{SOURCE_TAG_LABELS[s.source_tag]}</Chip>
@@ -191,6 +204,17 @@ export function SourcesTable({ sources }: { sources: KnowledgeSource[] }) {
                               onClick={() => act(s.id, `/api/admin/knowledge/sources/${s.id}/reprocess`, "POST")}
                             >
                               {working ? "…" : "Retry"}
+                            </Button>
+                          )}
+                          {canExtract(s, now) && (
+                            <Button
+                              variant="secondary"
+                              className="px-2.5 py-1 text-xs"
+                              disabled={working}
+                              title="Suggest rules from this source for review"
+                              onClick={() => act(s.id, `/api/admin/knowledge/sources/${s.id}/extract-rules`, "POST")}
+                            >
+                              {working ? "…" : s.rules_status === "done" ? "Re-scan rules" : "Find rules"}
                             </Button>
                           )}
                           {confirmDelete === s.id ? (

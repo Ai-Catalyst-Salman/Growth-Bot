@@ -64,4 +64,8 @@ export type KnowledgeSource = {
   updated_at: string;
   processing_started_at: string | null;
   indexed_at: string | null;
+  rules_status: "idle" | "extracting" | "done" | "failed";
+  rules_error: string | null;
+  rules_started_at: string | null;
+  rules_extracted_at: string | null;
 };

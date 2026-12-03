@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { adminRoute, json } from "@/lib/api";
 import { UserError } from "@/lib/knowledge/pipeline";
-import { reviewSchema } from "@/lib/rules/core";
+import { reviewSchema } from "@/lib/rules/schema";
 import { deleteRule, reviewRule } from "@/lib/rules/deps";
 
 function ruleId(id: string | undefined): string {

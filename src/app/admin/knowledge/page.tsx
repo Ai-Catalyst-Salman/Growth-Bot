@@ -5,6 +5,7 @@ import { getIntegration } from "@/lib/config";
 import { createKnowledgeDeps } from "@/lib/knowledge/deps";
 import { Notice } from "@/components/ui";
 import { IngestPanel } from "./ingest-panel";
+import { RulesPanel } from "./rules-panel";
 import { SourcesTable } from "./sources-table";
 
 export default function KnowledgePage() {
@@ -53,6 +54,7 @@ async function KnowledgeContent() {
       )}
       <IngestPanel geminiOn={geminiOn} groqOn={groqOn} />
       <SourcesTable sources={sources} />
+      <RulesPanel version={sources.map((s) => s.rules_extracted_at ?? "").join("|")} />
     </div>
   );
 }

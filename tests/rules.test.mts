@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const core = await import("../src/lib/rules/core.ts");
+const core = { ...(await import("../src/lib/rules/core.ts")), ...(await import("../src/lib/rules/schema.ts")) };
 const { generateJson } = await import("../src/lib/knowledge/providers.ts");
 const { UserError } = await import("../src/lib/knowledge/pipeline.ts");
 const { HttpError } = await import("../src/lib/knowledge/retry.ts");
