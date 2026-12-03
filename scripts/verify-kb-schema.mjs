@@ -1,4 +1,4 @@
-// Verifies the Stage 2A knowledge-base schema against the live Supabase project.
+// Verifies the Stage 2A/2B knowledge-base schema against the live Supabase project.
 // Run: node --env-file=.env.local scripts/verify-kb-schema.mjs [--stats] [--probe "question"]
 //   (default)  schema checks: new columns, chunk-swap RPC, private bucket
 //   --stats    per-source chunk_count vs real chunk rows, 768-dim embeddings, storage objects vs file rows
@@ -50,6 +50,21 @@ const COLUMNS =
   if (error) failures.push(`bucket: ${error.message}`);
   else if (data.public) failures.push("bucket: raw-sources is PUBLIC — must be private");
   else results.push(`bucket private ${data.file_size_limit}`);
+}
+
+// 3b. Stage 2B: rule columns, extraction state, pending-rule swap RPC.
+{
+  const { error: e1 } = await db
+    .from("knowledge_rules")
+    .select("id, status, raw_input_id, evidence, rule_hash, priority, category, reviewed_by, reviewed_at")
+    .limit(0);
+  const { error: e2 } = await db.from("raw_inputs").select("rules_status, rules_error, rules_started_at, rules_extracted_at").limit(0);
+  if (e1 || e2) failures.push(`rules columns: ${(e1 ?? e2).message}`);
+  else results.push("rules columns ok");
+  const { error } = await db.rpc("replace_pending_rules", { p_raw_input_id: randomUUID(), p_rules: [] });
+  if (!error) failures.push("rules rpc: expected 'raw input not found' error, got success");
+  else if (/raw input not found/i.test(error.message)) results.push("rules rpc ok");
+  else failures.push(`rules rpc: ${error.message}`);
 }
 
 // 4. --stats: bookkeeping matches reality.

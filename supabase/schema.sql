@@ -470,6 +470,85 @@ $$;
 revoke all on function public.replace_document_chunks(uuid, text, jsonb) from public, anon, authenticated;
 grant execute on function public.replace_document_chunks(uuid, text, jsonb) to service_role;
 
+-- =============================================================================
+-- Stage 2B — Rule extraction & approval queue (idempotent; safe to re-run)
+--   * every rule is pending → approved | rejected; extracted rules always start pending
+--   * rule_hash (sha256 of normalised rule text) is unique across ALL statuses, so
+--     duplicates are never stored and a rejected rule is never suggested again
+--   * deleting a source keeps its rules (raw_input_id → null)
+-- =============================================================================
+alter table public.knowledge_rules add column if not exists status       text not null default 'pending';
+alter table public.knowledge_rules add column if not exists raw_input_id uuid references public.raw_inputs (id) on delete set null;
+alter table public.knowledge_rules add column if not exists evidence     text;   -- quote from the source (≤300 chars)
+alter table public.knowledge_rules add column if not exists rule_hash    text;
+alter table public.knowledge_rules add column if not exists reviewed_by  uuid references auth.users (id) on delete set null;
+alter table public.knowledge_rules add column if not exists reviewed_at  timestamptz;
+
+alter table public.knowledge_rules drop constraint if exists knowledge_rules_status_check;
+alter table public.knowledge_rules add constraint knowledge_rules_status_check
+  check (status in ('pending','approved','rejected'));
+alter table public.knowledge_rules drop constraint if exists knowledge_rules_category_check;
+alter table public.knowledge_rules add constraint knowledge_rules_category_check
+  check (category is null or category in ('vendor','client','pricing','operations','communication','compliance','other'));
+update public.knowledge_rules set priority = 1 where priority > 1;   -- 0 = normal, 1 = high
+update public.knowledge_rules set priority = 0 where priority < 0;
+alter table public.knowledge_rules drop constraint if exists knowledge_rules_priority_check;
+alter table public.knowledge_rules add constraint knowledge_rules_priority_check check (priority in (0, 1));
+
+create unique index if not exists uq_knowledge_rules_hash on public.knowledge_rules (rule_hash) where rule_hash is not null;
+create index if not exists idx_knowledge_rules_status on public.knowledge_rules (status, created_at desc);
+create index if not exists idx_knowledge_rules_source on public.knowledge_rules (raw_input_id);
+
+-- Extraction state per source (UI polls it, like ingestion status).
+alter table public.raw_inputs add column if not exists rules_status       text not null default 'idle';
+alter table public.raw_inputs add column if not exists rules_error        text;
+alter table public.raw_inputs add column if not exists rules_started_at   timestamptz;
+alter table public.raw_inputs add column if not exists rules_extracted_at timestamptz;
+alter table public.raw_inputs drop constraint if exists raw_inputs_rules_status_check;
+alter table public.raw_inputs add constraint raw_inputs_rules_status_check
+  check (rules_status in ('idle','extracting','done','failed'));
+
+-- Swaps a source's PENDING rules for a fresh extraction in one transaction.
+-- Approved/rejected rules are untouched; duplicates (any status) are skipped.
+create or replace function public.replace_pending_rules(
+  p_raw_input_id uuid,
+  p_rules        jsonb   -- [{title, rule_text, category, evidence, rule_hash}]
+)
+returns integer
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  n integer;
+begin
+  perform 1 from public.raw_inputs where id = p_raw_input_id for update;
+  if not found then
+    raise exception 'raw input not found: %', p_raw_input_id using errcode = 'P0002';
+  end if;
+  if jsonb_typeof(p_rules) is distinct from 'array' then
+    raise exception 'p_rules must be a JSON array' using errcode = '22023';
+  end if;
+
+  delete from public.knowledge_rules where raw_input_id = p_raw_input_id and status = 'pending';
+
+  insert into public.knowledge_rules (raw_input_id, title, rule_text, category, evidence, rule_hash, status, priority)
+  select p_raw_input_id, x.title, x.rule_text, x.category, x.evidence, x.rule_hash, 'pending', 0
+  from jsonb_to_recordset(p_rules) as x(title text, rule_text text, category text, evidence text, rule_hash text)
+  on conflict (rule_hash) where rule_hash is not null do nothing;
+  get diagnostics n = row_count;
+
+  update public.raw_inputs
+     set rules_status = 'done', rules_extracted_at = now(), rules_error = null
+   where id = p_raw_input_id;
+
+  return n;
+end;
+$$;
+
+revoke all on function public.replace_pending_rules(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.replace_pending_rules(uuid, jsonb) to service_role;
+
 -- -----------------------------------------------------------------------------
 -- Server (service_role) access. Newer Supabase projects don't auto-grant table
 -- privileges, so grant explicitly. service_role bypasses RLS and is only ever
