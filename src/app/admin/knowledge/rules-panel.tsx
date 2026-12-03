@@ -31,6 +31,7 @@ export function RulesPanel({ version }: { version: string }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
 
   useEffect(() => {
     let live = true;
@@ -63,7 +64,10 @@ export function RulesPanel({ version }: { version: string }) {
     }
   }
 
-  const rules = data?.rules ?? [];
+  const all = data?.rules ?? [];
+  const q = query.trim().toLowerCase();
+  // shortcut: filters the ≤200 rules loaded for this tab; move to a server ?q= if a tab outgrows that
+  const rules = q ? all.filter((r) => [r.title, r.rule_text, r.category, r.source_title].some((f) => f?.toLowerCase().includes(q))) : all;
 
   return (
     <Card>
@@ -95,7 +99,8 @@ export function RulesPanel({ version }: { version: string }) {
         </div>
       )}
 
-      <div role="group" aria-label="Filter rules by status" className="mb-4 flex flex-wrap gap-1.5">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+      <div role="group" aria-label="Filter rules by status" className="flex flex-wrap gap-1.5">
         {RULE_STATUSES.map((s) => (
           <button
             key={s}
@@ -118,6 +123,33 @@ export function RulesPanel({ version }: { version: string }) {
           </button>
         ))}
       </div>
+      <div className="relative w-full sm:ml-auto sm:w-64">
+        <Input
+          type="search"
+          aria-label="Search rules"
+          placeholder="Search keyword, category, source…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+          className="pr-8"
+        />
+        {query && (
+          <button
+            type="button"
+            aria-label="Clear search"
+            onClick={() => setQuery("")}
+            className="absolute top-1/2 right-2 -translate-y-1/2 text-muted hover:text-foreground"
+          >
+            ✕
+          </button>
+        )}
+      </div>
+      </div>
+      {q && data && (
+        <p className="mb-2 text-xs text-muted" aria-live="polite">
+          {rules.length} of {all.length} shown
+        </p>
+      )}
 
       {loadError ? (
         <div className="space-y-2">
@@ -128,10 +160,17 @@ export function RulesPanel({ version }: { version: string }) {
         </div>
       ) : !data ? (
         <div className="h-24 animate-pulse rounded-xl bg-white/[0.03]" aria-busy="true" />
-      ) : rules.length === 0 ? (
+      ) : all.length === 0 ? (
         <p className="rounded-xl border border-dashed border-border-strong bg-white/[0.02] px-4 py-6 text-center text-sm text-muted">
           {tab === "pending" ? "Nothing to review. Use “Find rules” on a ready source, or add one manually." : `No ${tab} rules.`}
         </p>
+      ) : rules.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-border-strong bg-white/[0.02] px-4 py-6 text-center text-sm text-muted">
+          No rules match “{query.trim()}”.{" "}
+          <button type="button" onClick={() => setQuery("")} className="text-brand-gradient font-medium hover:brightness-125">
+            Clear search
+          </button>
+        </div>
       ) : (
         <ul className="divide-y divide-border">
           {rules.map((r) => {
