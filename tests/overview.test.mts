@@ -30,7 +30,8 @@ function allOk() {
     vecManual: n(5),
     vecText: n(3),
     vecVoice: n(2),
-    rules: n(0),
+    rulesApproved: n(4),
+    rulesPending: n(2),
     live: n(0),
     persona: ok({ data: { name: "Vaishnavi (default)", version: 1, guardrails: ["a", "b", "c", "d"] }, error: null }),
     recent: ok({ data: [{ id: "1", title: "t", source_type: "manual", status: "indexed", chunk_count: 5, created_at: "2026-12-02T10:00:00Z" }], error: null }),
@@ -55,6 +56,7 @@ test("assemble maps every live number from real query results", () => {
   assert.deepEqual(o.persona, { name: "Vaishnavi (default)", version: 1, guardrails: 4, liveUpdates: 0 });
   assert.deepEqual(o.slack, { handle: "@growth_head_ai", channelMin: 3, dmMin: 1, dm: true, mention: true });
   assert.equal(o.recent.length, 1);
+  assert.deepEqual(o.rules, { approved: 4, pending: 2 });
 });
 
 test("snapshot survives a rejected query", () => {
@@ -65,22 +67,22 @@ test("snapshot survives a rejected query", () => {
   assert.deepEqual(o.recent, []);
 });
 
-test("rules, live updates and persona fall back to 0 / null", () => {
-  const o = assemble(({ ...allOk(), rules: bad, live: ok({ count: null, error: null }), persona: ok({ data: null, error: null }) }) as never, ctx);
-  assert.equal(o.rules.total, 0);
+test("rule counts show unavailable; live updates and persona fall back to 0 / null", () => {
+  const o = assemble(({ ...allOk(), rulesPending: bad, live: ok({ count: null, error: null }), persona: ok({ data: null, error: null }) }) as never, ctx);
+  assert.deepEqual(o.rules, { approved: 4, pending: null });
   assert.equal(o.persona.liveUpdates, 0);
   assert.deepEqual(o.persona, { name: null, version: null, guardrails: 0, liveUpdates: 0 });
 });
 
-test("stages: 2A live / attention (gemini off) / attention (failed); 2B next; 2C planned; D3 shows handle + grace as tech subtext", () => {
-  const base = { geminiOn: true, indexed: 3, failed: 0, slackHandle: "@growth_head_ai", channelMin: 3, dmMin: 1 };
+test("stages: 2A live / attention (gemini off) / attention (failed); 2B live; 2C next; D3 shows handle + grace as tech subtext", () => {
+  const base = { geminiOn: true, indexed: 3, failed: 0, pendingRules: 0, slackHandle: "@growth_head_ai", channelMin: 3, dmMin: 1 };
   const s = stages(base);
   assert.deepEqual(
     s.map((x) => [x.id, x.state]),
     [
       ["2A", "live"],
-      ["2B", "next"],
-      ["2C", "planned"],
+      ["2B", "live"],
+      ["2C", "next"],
       ["D3", "planned"],
     ],
   );
@@ -91,6 +93,8 @@ test("stages: 2A live / attention (gemini off) / attention (failed); 2B next; 2C
   assert.match(stages({ ...base, failed: 2 })[0].detail ?? "", /2 sources failed/);
   assert.equal(stages({ ...base, indexed: 0 })[0].state, "attention");
   assert.equal(stages({ ...base, slackHandle: null })[3].tech, "grace 3m / 1m");
+  assert.match(stages({ ...base, pendingRules: 3 })[1].detail ?? "", /3 rules waiting for review/);
+  assert.equal(stages({ ...base, pendingRules: 1 })[1].detail, "1 rule waiting for review");
 });
 
 test("compact: null→— · 950 · 10.2k · 1.2M", () => {

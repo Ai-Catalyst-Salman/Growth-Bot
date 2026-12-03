@@ -30,7 +30,8 @@ export type Settled = {
   vecManual: PromiseSettledResult<CountResult>;
   vecText: PromiseSettledResult<CountResult>;
   vecVoice: PromiseSettledResult<CountResult>;
-  rules: PromiseSettledResult<CountResult>;
+  rulesApproved: PromiseSettledResult<CountResult>;
+  rulesPending: PromiseSettledResult<CountResult>;
   live: PromiseSettledResult<CountResult>;
   persona: PromiseSettledResult<RowResult<{ name: string; version: number; guardrails: unknown }>>;
   recent: PromiseSettledResult<RowResult<RecentSource[]>>;
@@ -42,7 +43,7 @@ export type Stage = { id: "2A" | "2B" | "2C" | "D3"; title: string; tech: string
 export type Overview = {
   kb: { total: Count; indexed: Count; inFlight: Count; failed: Count };
   vectors: { total: Count; byType: { manual: Count; text_file: Count; voice_note: Count }; model: string; dims: number };
-  rules: { total: number };
+  rules: { approved: Count; pending: Count };
   persona: { name: string | null; version: number | null; guardrails: number; liveUpdates: number };
   slack: { handle: string | null; channelMin: number; dmMin: number; dm: boolean; mention: boolean };
   integrations: PublicIntegration[];
@@ -67,6 +68,7 @@ export function stages(i: {
   geminiOn: boolean;
   indexed: Count;
   failed: Count;
+  pendingRules: Count;
   slackHandle: string | null;
   channelMin: number;
   dmMin: number;
@@ -81,8 +83,14 @@ export function stages(i: {
   const grace = `grace ${i.channelMin}m / ${i.dmMin}m`;
   return [
     { id: "2A", title: "Knowledge ingestion", tech: "768d embeddings", state, detail },
-    { id: "2B", title: "Rule extraction & approval queue", tech: null, state: "next", detail: null },
-    { id: "2C", title: "Persona, guardrails & live updates", tech: null, state: "planned", detail: null },
+    {
+      id: "2B",
+      title: "Rule extraction & approval queue",
+      tech: null,
+      state: "live",
+      detail: i.pendingRules ? `${i.pendingRules} ${i.pendingRules === 1 ? "rule" : "rules"} waiting for review` : null,
+    },
+    { id: "2C", title: "Persona, guardrails & live updates", tech: null, state: "next", detail: null },
     { id: "D3", title: "Slack bot & conversation logs", tech: i.slackHandle ? `${i.slackHandle} · ${grace}` : grace, state: "planned", detail: null },
   ];
 }
@@ -92,6 +100,7 @@ export function assemble(s: Settled, ctx: { integrations: PublicIntegration[]; r
   const slackIntegration = ctx.integrations.find((i) => i.slug === "slack");
   const botUser = slackIntegration?.last_test_details?.bot_user;
   const handle = typeof botUser === "string" && botUser ? `@${botUser}` : null;
+  const rules = { approved: settledCount(s.rulesApproved), pending: settledCount(s.rulesPending) };
   const kb = { total: settledCount(s.kbTotal), indexed: settledCount(s.kbIndexed), inFlight: settledCount(s.kbInFlight), failed: settledCount(s.kbFailed) };
   const slack = {
     handle,
@@ -109,7 +118,7 @@ export function assemble(s: Settled, ctx: { integrations: PublicIntegration[]; r
       model: ctx.runtime.embedding.model,
       dims: ctx.runtime.embedding.dimensions,
     },
-    rules: { total: settledCount(s.rules) ?? 0 },
+    rules,
     persona: {
       name: persona?.name ?? null,
       version: persona?.version ?? null,
@@ -124,6 +133,7 @@ export function assemble(s: Settled, ctx: { integrations: PublicIntegration[]; r
       geminiOn: Boolean(ctx.integrations.find((i) => i.slug === "gemini")?.enabled),
       indexed: kb.indexed,
       failed: kb.failed,
+      pendingRules: rules.pending,
       slackHandle: handle,
       channelMin: slack.channelMin,
       dmMin: slack.dmMin,

@@ -47,7 +47,7 @@ Integrations**, stored in Supabase, encrypted at rest (AES-256-GCM) and applied 
 ## Command Center (`/admin`)
 
 Live, read-only telemetry: knowledge sources (ready / in progress / failed), searchable memory chunks
-(split by paste / text file / voice), rules (Stage 2B), active persona + live updates (Stage 2C), a
+(split by paste / text file / voice), rules (approved / pending review), active persona + live updates (Stage 2C), a
 build-stage strip, connected services, runtime models and the 5 latest sources. Data comes from
 `src/lib/overview.ts` (head counts + tiny metadata selects, never document text or secrets) after the
 admin check; any failed query shows `—` instead of a fake number, and a Supabase outage shows an
@@ -73,6 +73,21 @@ message and leaves existing chunks untouched; failed (or > 10 min stuck) sources
 | Pipeline (create / process / delete) | `src/lib/knowledge/pipeline.ts` (+ real wiring in `deps.ts`) |
 | Admin API (origin check, admin check, safe errors) | `src/lib/api-core.ts`, `src/app/api/admin/knowledge/*` |
 | Live checks | `node --env-file=.env.local scripts/verify-kb-schema.mjs [--stats] [--probe "question"]` |
+
+## Rules (Stage 2B)
+
+On `/admin/knowledge`, **Find rules** on a ready source asks the chat model (Settings → `llm`: Gemini
+`gemini-2.5-flash`, Groq fallback) for short, atomic rules. Source text is untrusted: it is fenced in a
+random tag, the model has no tools, output is schema-checked, and a rule is kept only if its quoted
+`evidence` really appears in the source. Every extracted rule lands as **pending**; re-scanning replaces
+only that source's pending rules (`replace_pending_rules()`). A normalised `rule_hash` blocks duplicates
+and stops rejected rules from being suggested again. Admins can approve, edit & approve, reject, delete,
+or add a manual rule (approved, high priority by default). Deleting a source keeps its rules.
+
+| Piece | Where |
+|---|---|
+| Prompt, evidence check, dedupe, fallback | `src/lib/rules/core.ts` (+ wiring in `deps.ts`, input schemas in `schema.ts`) |
+| Admin API | `src/app/api/admin/rules/*`, `src/app/api/admin/knowledge/sources/[id]/extract-rules` |
 
 ## Scripts
 

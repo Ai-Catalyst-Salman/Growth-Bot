@@ -108,11 +108,21 @@ function MemoryTile({ vectors }: { vectors: Overview["vectors"] }) {
 
 function RulesTile({ rules }: { rules: Overview["rules"] }) {
   return (
-    <Tile label="Rules queue" footer={<Chip tone="accent">Stage 2B · up next</Chip>}>
-      <Value n={rules.total} unit={rules.total === 1 ? "rule" : "rules"} />
-      <p className="text-xs leading-relaxed text-muted">
-        Short, checkable rules pulled from your knowledge. Approved / pending review arrives with Stage 2B.
+    <Tile
+      label="Rules"
+      active={Boolean(rules.pending)}
+      footer={
+        <Link href="/admin/knowledge" className="text-brand-gradient font-medium hover:brightness-125">
+          {rules.pending ? "Review pending rules →" : "Open rules →"}
+        </Link>
+      }
+    >
+      <Value n={rules.approved} unit="approved" />
+      <p className="text-xs text-muted">
+        <span className={cn("tabular-nums", rules.pending ? "font-medium text-amber-300" : "text-foreground")}>{compact(rules.pending)}</span>{" "}
+        waiting for review
       </p>
+      <p className="text-xs leading-relaxed text-muted">Short, checkable rules the assistant follows once you approve them.</p>
     </Tile>
   );
 }
