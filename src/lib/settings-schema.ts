@@ -18,9 +18,9 @@ const modelName = z
 
 export const llmSettingsSchema = z.object({
   provider: z.enum(["gemini", "groq"]).default("gemini"),
-  model: modelName.default("gemini-2.5-flash"),
+  model: modelName.default("gemini-3.5-flash-lite"),
   fallback_provider: z.enum(["none", "gemini", "groq"]).default("groq"),
-  fallback_model: z.string().trim().max(120).default("llama-3.3-70b-versatile"),
+  fallback_model: z.string().trim().max(120).default("openai/gpt-oss-120b"),
   temperature: z.coerce.number().min(0).max(2).default(0.4),
   max_output_tokens: z.coerce.number().int().min(64).max(32768).default(1024),
 });

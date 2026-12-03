@@ -565,9 +565,9 @@ grant execute on all functions in schema public to service_role;
 insert into public.system_settings (key, value, description) values
   ('llm', jsonb_build_object(
       'provider', 'gemini',
-      'model', 'gemini-2.5-flash',
+      'model', 'gemini-3.5-flash-lite',
       'fallback_provider', 'groq',
-      'fallback_model', 'llama-3.3-70b-versatile',
+      'fallback_model', 'openai/gpt-oss-120b',
       'temperature', 0.4,
       'max_output_tokens', 1024
    ), 'Active chat model + fallback'),

@@ -77,7 +77,7 @@ message and leaves existing chunks untouched; failed (or > 10 min stuck) sources
 ## Rules (Stage 2B)
 
 On `/admin/knowledge`, **Find rules** on a ready source asks the chat model (Settings → `llm`: Gemini
-`gemini-2.5-flash`, Groq fallback) for short, atomic rules. Source text is untrusted: it is fenced in a
+`gemini-3.5-flash-lite`, Groq `openai/gpt-oss-120b` fallback) for short, atomic rules. Source text is untrusted: it is fenced in a
 random tag, the model has no tools, output is schema-checked, and a rule is kept only if its quoted
 `evidence` really appears in the source. Every extracted rule lands as **pending**; re-scanning replaces
 only that source's pending rules (`replace_pending_rules()`). A normalised `rule_hash` blocks duplicates
