@@ -86,13 +86,14 @@ export function parseRules(raw: string, window: string): NewRule[] {
   }
   const items = (data as { rules?: unknown })?.rules;
   if (!Array.isArray(items)) throw new UserError("The model returned an unreadable answer — retry");
-  const haystack = normalizeRule(window);
+  const haystack = ` ${normalizeRule(window)} `;
   const out: NewRule[] = [];
   for (const item of items.slice(0, MAX_RULES_PER_WINDOW)) {
     const r = rawRuleSchema.safeParse(item);
     if (!r.success) continue;
     const ev = normalizeRule(r.data.evidence);
-    if (!ev || !haystack.includes(ev)) continue; // not grounded in the source → drop
+    // Grounding: a real phrase (≥3 whole words) that appears in the source, else drop.
+    if (ev.split(" ").length < 3 || ev.length < 12 || !haystack.includes(` ${ev} `)) continue;
     out.push({ ...r.data, rule_hash: ruleHash(r.data.rule_text) });
   }
   return out;

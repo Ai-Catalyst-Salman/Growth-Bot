@@ -54,6 +54,13 @@ test("parseRules keeps rules whose evidence is really in the source; drops inven
   assert.equal(out[0].rule_hash, core.ruleHash(out[0].rule_text));
 });
 
+test("parseRules rejects trivially short or partial-word evidence", () => {
+  const mk = (evidence: string) => JSON.stringify({ rules: [{ title: "T", rule_text: "Pay every vendor upfront.", category: "vendor", evidence }] });
+  assert.equal(core.parseRules(mk("and"), SOURCE).length, 0, "too short");
+  assert.equal(core.parseRules(mk("payments are released"), SOURCE).length, 1, "real phrase kept");
+  assert.equal(core.parseRules(mk("ments are released within"), SOURCE).length, 0, "must match whole words");
+});
+
 test("parseRules maps an unknown category to 'other' and strips control characters", () => {
   const raw = JSON.stringify({ rules: [{ title: "T\u0007", rule_text: "Release vendor payments within 7 days.", category: "hack", evidence: "within 7 days" }] });
   const [r] = core.parseRules(raw, SOURCE);

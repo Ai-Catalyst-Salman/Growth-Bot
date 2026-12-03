@@ -25,15 +25,18 @@ function timeAgo(iso: string, now: number) {
   return new Date(iso).toLocaleDateString();
 }
 
-function isBusy(s: KnowledgeSource) {
-  return s.status === "pending" || s.status === "processing" || s.rules_status === "extracting";
+/** A rule extraction claimed less than STALE_PROCESSING_MS ago (older ones are dead jobs). */
+function isExtracting(s: KnowledgeSource, now: number) {
+  return s.rules_status === "extracting" && !!s.rules_started_at && now - Date.parse(s.rules_started_at) <= STALE_PROCESSING_MS;
+}
+
+function isBusy(s: KnowledgeSource, now: number) {
+  return s.status === "pending" || s.status === "processing" || isExtracting(s, now);
 }
 
 /** Mirrors startExtraction() in lib/rules/core.ts (the server re-checks). */
 function canExtract(s: KnowledgeSource, now: number) {
-  if (s.status !== "indexed") return false;
-  if (s.rules_status !== "extracting") return true;
-  return !s.rules_started_at || now - Date.parse(s.rules_started_at) > STALE_PROCESSING_MS;
+  return s.status === "indexed" && !isExtracting(s, now);
 }
 
 /** Mirrors canReprocess() in lib/knowledge/pipeline.ts (the server re-checks). */
@@ -74,7 +77,7 @@ export function SourcesTable({ sources }: { sources: KnowledgeSource[] }) {
   const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [, startTransition] = useTransition();
 
-  const anyBusy = sources.some(isBusy);
+  const anyBusy = sources.some((s) => isBusy(s, now));
 
   // Poll while anything is queued/processing; also keeps relative times fresh.
   useEffect(() => {
@@ -178,7 +181,7 @@ export function SourcesTable({ sources }: { sources: KnowledgeSource[] }) {
                           </span>
                         </div>
                         {s.status === "failed" && s.error && <p className="mt-1 truncate text-xs text-red-300" title={s.error}>{s.error}</p>}
-                        {s.rules_status === "extracting" && <p className="mt-1 text-xs text-violet-200">Finding rules…</p>}
+                        {isExtracting(s, now) && <p className="mt-1 text-xs text-violet-200">Finding rules…</p>}
                         {s.rules_status === "failed" && s.rules_error && (
                           <p className="mt-1 truncate text-xs text-red-300" title={s.rules_error}>
                             Rules: {s.rules_error}

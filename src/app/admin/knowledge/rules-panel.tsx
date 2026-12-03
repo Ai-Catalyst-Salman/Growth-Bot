@@ -25,6 +25,7 @@ export function RulesPanel({ version }: { version: string }) {
   const [tab, setTab] = useState<RuleStatus>("pending");
   const [data, setData] = useState<{ rules: Rule[]; counts: Counts } | null>(null);
   const [reload, setReload] = useState(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
@@ -34,8 +35,12 @@ export function RulesPanel({ version }: { version: string }) {
   useEffect(() => {
     let live = true;
     send(`/api/admin/rules?status=${tab}`, "GET")
-      .then((out) => live && setData(out.data as { rules: Rule[]; counts: Counts }))
-      .catch((err: Error) => live && setNotice({ kind: "error", text: err.message }));
+      .then((out) => {
+        if (!live) return;
+        setData(out.data as { rules: Rule[]; counts: Counts });
+        setLoadError(null);
+      })
+      .catch((err: Error) => live && setLoadError(err.message));
     return () => {
       live = false;
     };
@@ -90,13 +95,19 @@ export function RulesPanel({ version }: { version: string }) {
         </div>
       )}
 
-      <div role="tablist" aria-label="Rule status" className="mb-4 flex flex-wrap gap-1.5">
+      <div role="group" aria-label="Filter rules by status" className="mb-4 flex flex-wrap gap-1.5">
         {RULE_STATUSES.map((s) => (
           <button
             key={s}
-            role="tab"
-            aria-selected={tab === s}
-            onClick={() => setTab(s)}
+            type="button"
+            aria-pressed={tab === s}
+            onClick={() => {
+              if (s === tab) return;
+              setData(null); // never show the previous tab's rows (and buttons) under the new filter
+              setEditing(null);
+              setConfirmDelete(null);
+              setTab(s);
+            }}
             className={cn(
               "rounded-lg px-3 py-1.5 text-xs font-medium transition",
               tab === s ? "bg-white/[0.08] text-foreground ring-1 ring-border-strong" : "text-muted hover:bg-white/[0.04]",
@@ -108,7 +119,14 @@ export function RulesPanel({ version }: { version: string }) {
         ))}
       </div>
 
-      {!data ? (
+      {loadError ? (
+        <div className="space-y-2">
+          <Notice kind="error">Couldn&apos;t load rules: {loadError}</Notice>
+          <Button variant="secondary" className="px-3 py-1.5 text-xs" onClick={() => setReload((n) => n + 1)}>
+            Try again
+          </Button>
+        </div>
+      ) : !data ? (
         <div className="h-24 animate-pulse rounded-xl bg-white/[0.03]" aria-busy="true" />
       ) : rules.length === 0 ? (
         <p className="rounded-xl border border-dashed border-border-strong bg-white/[0.02] px-4 py-6 text-center text-sm text-muted">

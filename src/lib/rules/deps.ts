@@ -66,7 +66,7 @@ export function createRuleDeps(): RuleDeps {
 // ---------------------------------------------------------------------------- review queue
 
 const RULE_COLS = "id, title, rule_text, category, priority, status, evidence, raw_input_id, created_at, reviewed_at, raw_inputs(title)";
-const DUPLICATE = "The same rule already exists";
+const DUPLICATE = "This rule already exists — check the Approved and Rejected tabs";
 
 type RuleRow = Omit<Rule, "priority" | "source_title"> & { priority: number; raw_inputs: { title: string | null } | null };
 
