@@ -279,7 +279,11 @@ export async function getSourcePreview(deps: KnowledgeDeps, id: string): Promise
 }
 
 /** Messages we construct ourselves (no provider text inside) — safe to show. */
-const SAFE_MESSAGES = new Set(["No speech detected in the audio", "Embedding service returned an unexpected shape"]);
+const SAFE_MESSAGES = new Set([
+  "No speech detected in the audio",
+  "Embedding service returned an unexpected shape",
+  "The model returned an empty answer",
+]);
 
 export function friendlyError(err: unknown): string {
   const out = (() => {

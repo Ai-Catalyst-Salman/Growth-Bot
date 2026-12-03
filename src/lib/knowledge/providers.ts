@@ -65,6 +65,71 @@ export async function embedBatch(
   return out;
 }
 
+export const LLM_MAX_OUTPUT_TOKENS = 8192;
+
+/**
+ * One JSON-mode chat call (no tools, no streaming). Returns the model's raw text;
+ * the caller validates it. Gemini: thinking off (budget 0) so the output budget
+ * goes to the answer. Groq: OpenAI-compatible JSON object mode.
+ */
+export async function generateJson(
+  prompt: { system: string; user: string },
+  o: Common & { provider: "gemini" | "groq"; model: string; apiKey: string; temperature: number },
+): Promise<string> {
+  const fetchImpl = o.fetchImpl ?? fetch;
+  const gemini = o.provider === "gemini";
+  const name = gemini ? "Gemini" : "Groq";
+  const url = gemini
+    ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(o.model)}:generateContent`
+    : "https://api.groq.com/openai/v1/chat/completions";
+  const headers: Record<string, string> = gemini
+    ? { "Content-Type": "application/json", "x-goog-api-key": o.apiKey }
+    : { "Content-Type": "application/json", Authorization: `Bearer ${o.apiKey}` };
+  const body = JSON.stringify(
+    gemini
+      ? {
+          systemInstruction: { parts: [{ text: prompt.system }] },
+          contents: [{ role: "user", parts: [{ text: prompt.user }] }],
+          generationConfig: {
+            temperature: o.temperature,
+            maxOutputTokens: LLM_MAX_OUTPUT_TOKENS,
+            responseMimeType: "application/json",
+            thinkingConfig: { thinkingBudget: 0 },
+          },
+        }
+      : {
+          model: o.model,
+          messages: [
+            { role: "system", content: prompt.system },
+            { role: "user", content: prompt.user },
+          ],
+          temperature: o.temperature,
+          max_tokens: LLM_MAX_OUTPUT_TOKENS,
+          response_format: { type: "json_object" },
+        },
+  );
+
+  const data = await withRetry(
+    async () => {
+      const res = await fetchImpl(url, { method: "POST", headers, body, signal: AbortSignal.timeout(120_000), cache: "no-store" });
+      if (!res.ok) throw new HttpError(res.status, `${name} generation failed (HTTP ${res.status})`, parseRetryAfter(res.headers.get("retry-after")));
+      return (await res.json()) as {
+        candidates?: { content?: { parts?: { text?: unknown }[] } }[];
+        choices?: { message?: { content?: unknown } }[];
+      };
+    },
+    { sleep: o.sleep },
+  );
+
+  const text = gemini
+    ? (data.candidates?.[0]?.content?.parts ?? []).map((p) => (typeof p.text === "string" ? p.text : "")).join("")
+    : typeof data.choices?.[0]?.message?.content === "string"
+      ? (data.choices[0].message.content as string)
+      : "";
+  if (!text.trim()) throw new Error("The model returned an empty answer");
+  return text;
+}
+
 export async function transcribeAudio(
   bytes: Uint8Array,
   o: Common & { apiKey: string; filename: string; mime: string },
