@@ -69,8 +69,8 @@ export const LLM_MAX_OUTPUT_TOKENS = 8192;
 
 /**
  * One JSON-mode chat call (no tools, no streaming). Returns the model's raw text;
- * the caller validates it. Gemini: thinking off (budget 0) so the output budget
- * goes to the answer. Groq: OpenAI-compatible JSON object mode.
+ * the caller validates it. Gemini: JSON mime type, default thinking (Gemini 3.x
+ * rejects thinkingBudget 0). Groq: OpenAI-compatible JSON object mode.
  */
 export async function generateJson(
   prompt: { system: string; user: string },
@@ -94,7 +94,6 @@ export async function generateJson(
             temperature: o.temperature,
             maxOutputTokens: LLM_MAX_OUTPUT_TOKENS,
             responseMimeType: "application/json",
-            thinkingConfig: { thinkingBudget: 0 },
           },
         }
       : {

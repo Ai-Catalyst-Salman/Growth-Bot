@@ -86,7 +86,7 @@ test("withFallback uses the fallback only when the primary fails", async () => {
 
 // ---------------------------------------------------------------------------- generateJson
 
-test("generateJson (gemini) sends key in header, JSON mode, thinking off; returns text", async () => {
+test("generateJson (gemini) sends key in header, JSON mode, no thinkingConfig (Gemini 3.x rejects budget 0); returns text", async () => {
   let seen: { url: string; init: RequestInit } | undefined;
   const fetchImpl = (async (url: string, init: RequestInit) => {
     seen = { url: String(url), init };
@@ -98,7 +98,7 @@ test("generateJson (gemini) sends key in header, JSON mode, thinking off; return
   assert.equal((seen!.init.headers as Record<string, string>)["x-goog-api-key"], "k-123");
   const body = JSON.parse(String(seen!.init.body));
   assert.equal(body.generationConfig.responseMimeType, "application/json");
-  assert.equal(body.generationConfig.thinkingConfig.thinkingBudget, 0);
+  assert.equal(body.generationConfig.thinkingConfig, undefined);
   assert.equal(body.systemInstruction.parts[0].text, "S");
 });
 
