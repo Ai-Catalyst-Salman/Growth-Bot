@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Card, Chip, cn } from "@/components/ui";
+import { Card, cn } from "@/components/ui";
 import { compact, pct, type Count, type Overview } from "@/lib/overview-core";
 
 /**
@@ -129,7 +129,19 @@ function RulesTile({ rules }: { rules: Overview["rules"] }) {
 
 function PersonaTile({ persona }: { persona: Overview["persona"] }) {
   return (
-    <Tile label="Persona & live updates" footer={<Chip>Stage 2C</Chip>}>
+    <Tile
+      label="Persona & live updates"
+      footer={
+        <span className="flex flex-wrap gap-3">
+          <Link href="/admin/persona" className="text-brand-gradient font-medium hover:brightness-125">
+            Edit persona →
+          </Link>
+          <Link href="/admin/updates" className="text-brand-gradient font-medium hover:brightness-125">
+            Live updates →
+          </Link>
+        </span>
+      }
+    >
       <p className="truncate text-lg font-semibold tracking-tight" title={persona.name ?? undefined}>
         {persona.name ?? "No active persona"}
       </p>

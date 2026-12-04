@@ -74,7 +74,7 @@ test("rule counts show unavailable; live updates and persona fall back to 0 / nu
   assert.deepEqual(o.persona, { name: null, version: null, guardrails: 0, liveUpdates: 0 });
 });
 
-test("stages: 2A live / attention (gemini off) / attention (failed); 2B live; 2C next; D3 shows handle + grace as tech subtext", () => {
+test("stages: 2A live / attention (gemini off) / attention (failed); 2B live; 2C live; D3 next, shows handle + grace as tech subtext", () => {
   const base = { geminiOn: true, indexed: 3, failed: 0, pendingRules: 0, slackHandle: "@growth_head_ai", channelMin: 3, dmMin: 1 };
   const s = stages(base);
   assert.deepEqual(
@@ -82,8 +82,8 @@ test("stages: 2A live / attention (gemini off) / attention (failed); 2B live; 2C
     [
       ["2A", "live"],
       ["2B", "live"],
-      ["2C", "next"],
-      ["D3", "planned"],
+      ["2C", "live"],
+      ["D3", "next"],
     ],
   );
   assert.equal(s[0].tech, "768d embeddings");

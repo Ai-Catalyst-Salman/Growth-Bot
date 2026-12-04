@@ -549,6 +549,62 @@ $$;
 revoke all on function public.replace_pending_rules(uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.replace_pending_rules(uuid, jsonb) to service_role;
 
+-- =============================================================================
+-- Stage 2C — Persona & guardrails + live updates (idempotent; safe to re-run)
+--   * persona: role + escalation rule, bounded fields, version auto-increments on
+--     every update (API uses it for optimistic concurrency → 409 on stale saves)
+--   * live updates: bounded fields, expiry required (NOT VALID: legacy rows are
+--     not re-checked; the API enforces 1 hour – 30 days), bump config_version
+-- =============================================================================
+
+alter table public.persona_config add column if not exists role            text;
+alter table public.persona_config add column if not exists escalation_rule text;
+
+alter table public.persona_config drop constraint if exists persona_config_fields_check;
+alter table public.persona_config add constraint persona_config_fields_check check (
+  language_style in ('hinglish','english')
+  and char_length(name) between 1 and 60
+  and char_length(coalesce(role, '')) <= 120
+  and char_length(coalesce(tone, '')) <= 120
+  and char_length(system_prompt) between 1 and 4000
+  and char_length(coalesce(escalation_rule, '')) <= 400
+  and char_length(coalesce(fallback_message, '')) <= 300
+  and jsonb_typeof(guardrails) = 'array'
+  and jsonb_array_length(guardrails) <= 20
+);
+
+create or replace function public.persona_config_bump_row_version()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  new.version := old.version + 1;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_persona_config_row_version on public.persona_config;
+create trigger trg_persona_config_row_version
+  before update on public.persona_config
+  for each row execute function public.persona_config_bump_row_version();
+
+alter table public.live_updates drop constraint if exists live_updates_fields_check;
+alter table public.live_updates add constraint live_updates_fields_check check (
+  char_length(title) between 1 and 120
+  and char_length(body) between 1 and 1000
+  and priority in (0, 1)
+);
+
+alter table public.live_updates drop constraint if exists live_updates_expiry_check;
+alter table public.live_updates add constraint live_updates_expiry_check
+  check (expires_at is not null and expires_at > starts_at) not valid;
+
+drop trigger if exists trg_live_updates_version on public.live_updates;
+create trigger trg_live_updates_version
+  after insert or update or delete on public.live_updates
+  for each statement execute function public.bump_config_version();
+
 -- -----------------------------------------------------------------------------
 -- Server (service_role) access. Newer Supabase projects don't auto-grant table
 -- privileges, so grant explicitly. service_role bypasses RLS and is only ever

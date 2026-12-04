@@ -3,6 +3,7 @@ import { ZodError } from "zod";
 import { ServiceUnavailableError } from "./auth-errors.ts";
 import { UserError } from "./knowledge/pipeline.ts";
 import type { ActionResult } from "./settings-schema.ts";
+import { SECRET_PATTERNS } from "./secrets.ts";
 
 /**
  * Hardened wrapper for admin JSON route handlers (pure + injectable for tests;
@@ -31,14 +32,6 @@ export function isSameOrigin(req: Request): boolean {
   const hosts = [req.headers.get("host"), req.headers.get("x-forwarded-host")?.split(",")[0]?.trim()].filter(Boolean);
   return hosts.includes(originHost);
 }
-
-const SECRET_PATTERNS: RegExp[] = [
-  /AIza[0-9A-Za-z_-]{10,}/g, // Google API keys
-  /gsk_[0-9A-Za-z]{10,}/g, // Groq
-  /xox[abprs]-[0-9A-Za-z-]+/g, // Slack
-  /eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]+\.[0-9A-Za-z_-]+/g, // JWTs
-  /(\w+:\/\/[^:/\s]+:)[^@\s]+@/g, // passwords in connection strings
-];
 
 export function redactSecrets(s: string): string {
   let out = s.slice(0, 1000);

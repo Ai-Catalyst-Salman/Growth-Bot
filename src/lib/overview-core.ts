@@ -90,8 +90,8 @@ export function stages(i: {
       state: "live",
       detail: i.pendingRules ? `${i.pendingRules} ${i.pendingRules === 1 ? "rule" : "rules"} waiting for review` : null,
     },
-    { id: "2C", title: "Persona, guardrails & live updates", tech: null, state: "next", detail: null },
-    { id: "D3", title: "Slack bot & conversation logs", tech: i.slackHandle ? `${i.slackHandle} · ${grace}` : grace, state: "planned", detail: null },
+    { id: "2C", title: "Persona, guardrails & live updates", tech: null, state: "live", detail: null },
+    { id: "D3", title: "Slack bot & conversation logs", tech: i.slackHandle ? `${i.slackHandle} · ${grace}` : grace, state: "next", detail: null },
   ];
 }
 

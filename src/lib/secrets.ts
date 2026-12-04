@@ -1,0 +1,11 @@
+/** Secret-shaped strings (pure — safe on server and client). Used to redact logs and to reject prompt fields. */
+export const SECRET_PATTERNS: RegExp[] = [
+  /AIza[0-9A-Za-z_-]{10,}/g, // Google API keys
+  /gsk_[0-9A-Za-z]{10,}/g, // Groq
+  /xox[abprs]-[0-9A-Za-z-]+/g, // Slack
+  /eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]+\.[0-9A-Za-z_-]+/g, // JWTs
+  /(\w+:\/\/[^:/\s]+:)[^@\s]+@/g, // passwords in connection strings
+];
+
+/** `search` ignores the global flag's lastIndex, so this is stateless. */
+export const looksLikeSecret = (s: string) => SECRET_PATTERNS.some((re) => s.search(re) !== -1);
