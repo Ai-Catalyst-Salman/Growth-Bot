@@ -605,6 +605,37 @@ create trigger trg_live_updates_version
   after insert or update or delete on public.live_updates
   for each statement execute function public.bump_config_version();
 
+-- =============================================================================
+-- Stage 3B — Slack bot, grace window, logs + learning loop (idempotent; safe to re-run)
+--   * one row per question (mention / DM); thread_ts = the thread the bot replies in
+--   * queued → responded | human_handled | skipped | error (claimed by conditional update)
+--   * learned_rule_id links a log to the PENDING rule extracted from it
+-- =============================================================================
+alter table public.slack_logs add column if not exists human_reply     text;
+alter table public.slack_logs add column if not exists citations       jsonb not null default '[]'::jsonb;
+alter table public.slack_logs add column if not exists escalated       boolean not null default false;
+alter table public.slack_logs add column if not exists reply_due_at    timestamptz;
+alter table public.slack_logs add column if not exists posted_ts       text;   -- ts of the bot's Slack reply
+alter table public.slack_logs add column if not exists learned_rule_id uuid references public.knowledge_rules (id) on delete set null;
+
+alter table public.slack_logs drop constraint if exists slack_logs_status_check;
+alter table public.slack_logs add constraint slack_logs_status_check
+  check (status in ('received','queued','responded','human_handled','skipped','error'));
+alter table public.slack_logs drop constraint if exists slack_logs_fields_check;
+alter table public.slack_logs add constraint slack_logs_fields_check check (
+  char_length(coalesce(user_message, '')) <= 4000
+  and char_length(coalesce(bot_response, '')) <= 4000
+  and char_length(coalesce(human_reply, '')) <= 4000
+  and jsonb_typeof(citations) = 'array'
+) not valid;
+
+-- One log per Slack message (app_mention + message.* can both fire for it).
+create unique index if not exists uq_slack_logs_message on public.slack_logs (channel_id, message_ts) where message_ts is not null;
+create index if not exists idx_slack_logs_queued on public.slack_logs (channel_id, thread_ts) where status = 'queued';
+create index if not exists idx_slack_logs_status on public.slack_logs (status, created_at desc);
+
+alter table public.knowledge_rules add column if not exists slack_log_id uuid references public.slack_logs (id) on delete set null;
+
 -- -----------------------------------------------------------------------------
 -- Server (service_role) access. Newer Supabase projects don't auto-grant table
 -- privileges, so grant explicitly. service_role bypasses RLS and is only ever

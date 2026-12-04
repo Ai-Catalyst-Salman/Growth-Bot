@@ -29,6 +29,7 @@ export async function getOverview(): Promise<OverviewData> {
     rulesApproved: head("knowledge_rules").eq("status", "approved"),
     rulesPending: head("knowledge_rules").eq("status", "pending"),
     live: head("live_updates").eq("is_active", true).lte("starts_at", now).or(`expires_at.is.null,expires_at.gt."${now}"`),
+    slackLogs: head("slack_logs"),
     persona: db.from("persona_config").select("name, version, guardrails").eq("is_active", true).limit(1).maybeSingle(),
     recent: db
       .from("raw_inputs")

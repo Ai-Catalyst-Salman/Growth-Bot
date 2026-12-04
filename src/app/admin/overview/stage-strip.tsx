@@ -23,7 +23,7 @@ export function StageStrip({ stages }: { stages: Overview["stages"] }) {
               <span className={cn("relative z-10 mt-0.5 h-3.5 w-3.5 shrink-0 rounded-full md:mt-0", st.dot)} aria-hidden="true" />
               <div className="min-w-0 space-y-1">
                 <p className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-[10px] tracking-[0.12em] text-muted uppercase">{s.id === "D3" ? "Day 3" : `Stage ${s.id}`}</span>
+                  <span className="font-mono text-[10px] tracking-[0.12em] text-muted uppercase">{`Stage ${s.id}`}</span>
                   <span className={cn("rounded-full px-1.5 py-px text-[10px] font-medium ring-1 ring-inset", st.pill)}>{st.label}</span>
                 </p>
                 <p className="text-sm leading-snug font-medium">{s.title}</p>

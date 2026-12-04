@@ -100,6 +100,20 @@ export function SlackSettingsForm({ slack }: { slack: SlackSettings }) {
           />
         </Field>
 
+        <Field
+          label="Growth Head Slack user ID"
+          htmlFor="growth-head"
+          help="If this person replies in the thread during the grace window, the bot stays quiet. Profile → ⋮ → Copy member ID."
+        >
+          <Input
+            id="growth-head"
+            value={s.growth_head_user_id}
+            onChange={(e) => setS({ ...s, growth_head_user_id: e.target.value.trim().toUpperCase() })}
+            placeholder="U0123ABCD"
+            className="font-mono sm:max-w-xs"
+          />
+        </Field>
+
         {status && <Notice kind={status.kind}>{status.text}</Notice>}
         <div className="flex justify-end">
           <Button type="submit" disabled={pending}>

@@ -1,0 +1,315 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+
+const slack = await import("../src/lib/slack/core.ts");
+const logs = await import("../src/lib/logs/core.ts");
+const { slackSettingsSchema } = await import("../src/lib/settings-schema.ts");
+const { UserError } = await import("../src/lib/knowledge/pipeline.ts");
+type SlackDeps = import("../src/lib/slack/core.ts").SlackDeps;
+type Question = import("../src/lib/slack/core.ts").Question;
+type LearnDeps = import("../src/lib/logs/core.ts").LearnDeps;
+
+const SECRET = "8f742231b10e8888abcd99yyyzzz85a5";
+const NOW = 1_765_000_000;
+const sign = (body: string, ts: number, secret = SECRET) => `v0=${createHmac("sha256", secret).update(`v0:${ts}:${body}`).digest("hex")}`;
+const settings = (over = {}) => slackSettingsSchema.parse({ growth_head_user_id: "UVAISH001", ...over });
+
+// ---------------------------------------------------------------------------- signature
+
+test("signature: valid ✓; wrong secret, tampered body, stale/future timestamp, missing or malformed headers ✗", () => {
+  const body = '{"type":"event_callback"}';
+  const ok = (o: Partial<Parameters<typeof slack.verifySlackSignature>[0]>) =>
+    slack.verifySlackSignature({ secret: SECRET, timestamp: String(NOW), signature: sign(body, NOW), body, nowS: NOW, ...o });
+  assert.equal(ok({}), true);
+  assert.equal(ok({ signature: sign(body, NOW, "other-secret") }), false);
+  assert.equal(ok({ body: body + " " }), false);
+  assert.equal(ok({ nowS: NOW + 301 }), false);
+  assert.equal(ok({ nowS: NOW - 301 }), false);
+  assert.equal(ok({ timestamp: String(NOW - 400), signature: sign(body, NOW - 400) }), false);
+  assert.equal(ok({ timestamp: null }), false);
+  assert.equal(ok({ signature: null }), false);
+  assert.equal(ok({ signature: "v0=xyz" }), false);
+  assert.equal(ok({ timestamp: "12a" }), false);
+  assert.equal(ok({ secret: "" }), false);
+});
+
+// ---------------------------------------------------------------------------- routing
+
+const ev = (event: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+  type: "event_callback",
+  event_id: "Ev01",
+  authorizations: [{ user_id: "UBOT0001" }],
+  event: { user: "UASKER01", channel: "C0CHAN01", ts: "1765000000.000100", text: "<@UBOT0001> london ki office price kya h ?", ...event },
+  ...extra,
+});
+
+test("routing: url_verification echoes the challenge (only a short string)", () => {
+  assert.deepEqual(slack.routeEvent({ type: "url_verification", challenge: "abc" }, settings()), { kind: "challenge", challenge: "abc" });
+  assert.equal(slack.routeEvent({ type: "url_verification", challenge: { x: 1 } }, settings()).kind, "ignore");
+});
+
+test("routing: channel mention → question (mention stripped, replies in its thread); thread mention keeps the parent thread", () => {
+  const a = slack.routeEvent(ev({ type: "app_mention" }), settings());
+  assert.equal(a.kind, "question");
+  const q = (a as { q: Question }).q;
+  assert.equal(q.text, "london ki office price kya h ?");
+  assert.equal(q.trigger, "mention");
+  assert.equal(q.threadTs, "1765000000.000100");
+  const t = slack.routeEvent(ev({ type: "app_mention", thread_ts: "1764999999.000001" }), settings()) as { q: Question };
+  assert.equal(t.q.threadTs, "1764999999.000001");
+});
+
+test("routing: ignores bots, itself, edits/system subtypes, disallowed channels, disabled triggers, malformed ids", () => {
+  const ignored = (e: Record<string, unknown>, s = settings()) => assert.equal(slack.routeEvent(ev(e), s).kind, "ignore", JSON.stringify(e));
+  ignored({ type: "app_mention", bot_id: "B1" });
+  ignored({ type: "message", channel_type: "im", channel: "D0DMCHAN", user: "UBOT0001" });
+  ignored({ type: "message", channel_type: "im", channel: "D0DMCHAN", subtype: "message_changed" });
+  ignored({ type: "app_mention" }, settings({ allowed_channel_ids: ["C0OTHER1"] }));
+  ignored({ type: "app_mention" }, settings({ mention_enabled: false }));
+  ignored({ type: "message", channel_type: "im", channel: "D0DMCHAN" }, settings({ dm_enabled: false }));
+  ignored({ type: "app_mention", channel: "c-bad" });
+  ignored({ type: "app_mention", ts: "not-a-ts" });
+  ignored({ type: "reaction_added" });
+  assert.equal(slack.routeEvent({ type: "event_callback", event: {} }, settings()).kind, "ignore"); // no event_id
+  assert.equal(slack.routeEvent(null, settings()).kind, "ignore");
+});
+
+test("routing: DM → dm question", () => {
+  const a = slack.routeEvent(ev({ type: "message", channel_type: "im", channel: "D0DMCHAN", text: "office price?" }), settings()) as { kind: string; q: Question };
+  assert.equal(a.kind, "question");
+  assert.equal(a.q.trigger, "dm");
+  assert.equal(a.q.channelType, "im");
+});
+
+test("routing: Growth Head thread reply → human_reply; top-level, other users, or a bot mention are not overrides", () => {
+  const reply = { type: "message", channel_type: "channel", user: "UVAISH001", thread_ts: "1765000000.000100", ts: "1765000050.000200", text: "₹45k per month" };
+  assert.deepEqual(slack.routeEvent(ev(reply), settings()), { kind: "human_reply", channelId: "C0CHAN01", threadTs: "1765000000.000100", text: "₹45k per month" });
+  assert.equal(slack.routeEvent(ev({ ...reply, thread_ts: undefined }), settings()).kind, "ignore");
+  assert.equal(slack.routeEvent(ev({ ...reply, user: "UOTHER01" }), settings()).kind, "ignore");
+  assert.equal(slack.routeEvent(ev({ ...reply, text: "<@UBOT0001> what about Delhi?" }), settings()).kind, "ignore");
+  assert.equal(slack.routeEvent(ev(reply), settings({ growth_head_user_id: "" })).kind, "ignore");
+});
+
+// ---------------------------------------------------------------------------- output safety
+
+test("toSlackText: escapes <!channel>, <@user> and links; scrubs secrets", () => {
+  const out = slack.toSlackText("hi <!channel> <@U123ABC> <https://evil|click> & key AIzaSyA1234567890abcdefghijk");
+  assert.ok(!out.includes("<") && !out.includes(">"));
+  assert.match(out, /&lt;!channel&gt;/);
+  assert.match(out, /&amp;/);
+  assert.match(out, /\[redacted\]/);
+  assert.doesNotMatch(out, /AIza/);
+});
+
+// ---------------------------------------------------------------------------- grace window
+
+const Q: Question = {
+  eventId: "Ev01",
+  channelId: "C0CHAN01",
+  channelType: "channel",
+  userId: "UASKER01",
+  text: "london ki office price kya h ?",
+  messageTs: "1765000000.000100",
+  threadTs: "1765000000.000100",
+  trigger: "mention",
+};
+
+const RESULT = {
+  answer: "London office ₹45k/month <!here>",
+  citations: [{ ref: "C1", sourceTitle: "Office SOP", rawInputId: "s1", similarity: 0.8, snippet: "" }],
+  matchedRulesCount: 0,
+  usedFallback: false,
+  modelUsed: "gemini-3.5-flash-lite",
+  escalated: false,
+  latencyMs: 900,
+  debug: { rules: [], chunks: [] },
+};
+
+/** In-memory slack_logs with the same conditional-update semantics as deps.ts. */
+function fakeDeps(over: Partial<SlackDeps> & { duringSleep?: (d: SlackDeps) => Promise<void> } = {}) {
+  const rows = new Map<string, Record<string, unknown>>();
+  const posts: { channel: string; thread: string | null; text: string }[] = [];
+  let clock = 1_000_000;
+  const d: SlackDeps = {
+    async insertQueued(q, due) {
+      if ([...rows.values()].some((r) => r.event_id === q.eventId)) return null;
+      const id = `log${rows.size + 1}`;
+      rows.set(id, { event_id: q.eventId, channel_id: q.channelId, thread_ts: q.threadTs, trigger: q.trigger, status: "queued", reply_due_at: due });
+      return id;
+    },
+    async updateIfQueued(id, patch) {
+      const r = rows.get(id)!;
+      if (r.status !== "queued") return false;
+      Object.assign(r, patch);
+      return true;
+    },
+    async claimForPost(id) {
+      const r = rows.get(id)!;
+      if (r.status !== "queued") return null;
+      r.status = "responded";
+      return r.bot_response as string;
+    },
+    async update(id, patch) {
+      Object.assign(rows.get(id)!, patch);
+    },
+    async markHumanHandled(channel, thread, text) {
+      let n = 0;
+      for (const r of rows.values()) {
+        if (r.channel_id === channel && r.thread_ts === thread && r.trigger === "mention" && r.status === "queued") {
+          Object.assign(r, { status: "human_handled", human_reply: text });
+          n++;
+        }
+      }
+      return n;
+    },
+    answer: async () => RESULT,
+    async post(channel, thread, text) {
+      posts.push({ channel, thread, text });
+      return "1765000200.000300";
+    },
+    getSettings: async () => settings(),
+    allow: () => true,
+    async sleep(ms) {
+      clock += ms;
+      await over.duringSleep?.(d);
+    },
+    now: () => clock,
+    ...over,
+  };
+  return { d, rows, posts };
+}
+
+test("grace window: bot posts once, after the 3 m channel window, in the thread, escaped", async () => {
+  const slept: number[] = [];
+  const f = fakeDeps();
+  const sleep = f.d.sleep;
+  f.d.sleep = async (ms) => {
+    slept.push(ms);
+    await sleep(ms);
+  };
+  await slack.handleQuestion(f.d, Q);
+  assert.deepEqual(slept, [180_000]);
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].thread, Q.threadTs);
+  assert.match(f.posts[0].text, /&lt;!here&gt;/);
+  assert.match(f.posts[0].text, /Sources: Office SOP/);
+  const row = f.rows.get("log1")!;
+  assert.equal(row.status, "responded");
+  assert.equal(row.posted_ts, "1765000200.000300");
+  assert.deepEqual(row.citations, RESULT.citations);
+});
+
+test("grace window: Growth Head replies during the window → no bot post, logged human_handled", async () => {
+  const f = fakeDeps({ duringSleep: async (d) => void (await slack.handleHumanReply(d, { kind: "human_reply", channelId: Q.channelId, threadTs: Q.threadTs, text: "₹45k per month" })) });
+  await slack.handleQuestion(f.d, Q);
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.rows.get("log1")!.status, "human_handled");
+  assert.equal(f.rows.get("log1")!.human_reply, "₹45k per month");
+});
+
+test("grace window: Growth Head replies while the answer is still generating → answer is dropped, no post", async () => {
+  const f = fakeDeps();
+  f.d.answer = async () => {
+    await f.d.markHumanHandled(Q.channelId, Q.threadTs, "done");
+    return RESULT;
+  };
+  await slack.handleQuestion(f.d, Q);
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.rows.get("log1")!.status, "human_handled");
+  assert.equal(f.rows.get("log1")!.bot_response, undefined);
+});
+
+test("grace window: a reply after the bot posted changes nothing", async () => {
+  const f = fakeDeps();
+  await slack.handleQuestion(f.d, Q);
+  assert.equal(await f.d.markHumanHandled(Q.channelId, Q.threadTs, "late"), 0);
+  assert.equal(f.rows.get("log1")!.status, "responded");
+});
+
+test("DM: waits the 1 m DM window and replies inline (no thread)", async () => {
+  const slept: number[] = [];
+  const f = fakeDeps();
+  f.d.sleep = async (ms) => void slept.push(ms);
+  await slack.handleQuestion(f.d, { ...Q, channelId: "D0DMCHAN", channelType: "im", trigger: "dm" });
+  assert.deepEqual(slept, [60_000]);
+  assert.equal(f.posts[0].thread, null);
+});
+
+test("duplicate delivery → answered once", async () => {
+  let answers = 0;
+  const f = fakeDeps({ answer: async () => (answers++, RESULT) });
+  await slack.handleQuestion(f.d, Q);
+  await slack.handleQuestion(f.d, Q);
+  assert.equal(answers, 1);
+  assert.equal(f.posts.length, 1);
+});
+
+test("rate-limited or invalid questions are skipped without calling the model", async () => {
+  let answers = 0;
+  const limited = fakeDeps({ allow: () => false, answer: async () => (answers++, RESULT) });
+  await slack.handleQuestion(limited.d, Q);
+  assert.equal(limited.rows.get("log1")!.skip_reason, "rate_limited");
+  const tiny = fakeDeps({ answer: async () => (answers++, RESULT) });
+  await slack.handleQuestion(tiny.d, { ...Q, text: "hi" });
+  assert.equal(tiny.rows.get("log1")!.skip_reason, "invalid_question");
+  assert.equal(answers, 0);
+  assert.equal(limited.posts.length + tiny.posts.length, 0);
+});
+
+test("failures are logged as error with secrets scrubbed, never thrown", async () => {
+  const f = fakeDeps({ answer: async () => Promise.reject(new Error("boom gsk_abcdefghijklmnopqrstuv")) });
+  await slack.handleQuestion(f.d, Q);
+  const row = f.rows.get("log1")!;
+  assert.equal(row.status, "error");
+  assert.doesNotMatch(String(row.error), /gsk_/);
+  assert.equal(f.posts.length, 0);
+});
+
+// ---------------------------------------------------------------------------- learn
+
+const LOG = { user_message: "london ki office price kya h ?", bot_response: null, human_reply: "London office ka rent 45k per month hai, advance 2 months", learned_rule_id: null };
+
+function learnDeps(over: Partial<LearnDeps> = {}, store: { inserted: unknown[]; learned: string[] } = { inserted: [], learned: [] }): LearnDeps {
+  return {
+    getLog: async () => LOG,
+    generate: async () =>
+      JSON.stringify({
+        rules: [
+          { title: "London office rent", rule_text: "London office rent is 45k per month with 2 months advance", category: "pricing", evidence: "rent 45k per month hai, advance 2 months" },
+          { title: "Made up", rule_text: "Delhi office is free for everyone", category: "pricing", evidence: "Delhi office is free" },
+        ],
+      }),
+    async insertPendingRules(_id, rules) {
+      store.inserted.push(...rules);
+      return rules.map((_, i) => `r${i}`);
+    },
+    async markLearned(_id, ruleId) {
+      store.learned.push(ruleId);
+      return true;
+    },
+    ...over,
+  };
+}
+
+test("learnWindow: prefers the Growth Head reply; falls back to the (unescaped) bot answer; null without a reply", () => {
+  assert.match(logs.learnWindow(LOG)!, /Answer \(Growth Head\): London office/);
+  assert.match(logs.learnWindow({ ...LOG, human_reply: null, bot_response: "a &lt;b&gt; &amp; c" })!, /Answer \(assistant\): a <b> & c/);
+  assert.equal(logs.learnWindow({ ...LOG, human_reply: null }), null);
+});
+
+test("learn: only evidence-grounded rules are inserted (as pending), then the log is marked learned", async () => {
+  const store = { inserted: [] as { rule_text: string }[], learned: [] as string[] };
+  assert.equal(await logs.learnFromLog(learnDeps({}, store as never), "log1", "admin1"), 1);
+  assert.equal(store.inserted.length, 1);
+  assert.match(store.inserted[0].rule_text, /45k per month/);
+  assert.deepEqual(store.learned, ["r0"]);
+});
+
+test("learn: already learned, no reply, nothing grounded, or all duplicates → friendly UserError", async () => {
+  await assert.rejects(logs.learnFromLog(learnDeps({ getLog: async () => ({ ...LOG, learned_rule_id: "r9" }) }), "l", "a"), UserError);
+  await assert.rejects(logs.learnFromLog(learnDeps({ getLog: async () => null }), "l", "a"), /not found/);
+  await assert.rejects(logs.learnFromLog(learnDeps({ getLog: async () => ({ ...LOG, human_reply: null }) }), "l", "a"), /no reply/);
+  await assert.rejects(logs.learnFromLog(learnDeps({ generate: async () => '{"rules":[]}' }), "l", "a"), /No clear/);
+  await assert.rejects(logs.learnFromLog(learnDeps({ insertPendingRules: async () => [] }), "l", "a"), /already exist/);
+});

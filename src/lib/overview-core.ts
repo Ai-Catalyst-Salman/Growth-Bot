@@ -33,12 +33,13 @@ export type Settled = {
   rulesApproved: PromiseSettledResult<CountResult>;
   rulesPending: PromiseSettledResult<CountResult>;
   live: PromiseSettledResult<CountResult>;
+  slackLogs: PromiseSettledResult<CountResult>;
   persona: PromiseSettledResult<RowResult<{ name: string; version: number; guardrails: unknown }>>;
   recent: PromiseSettledResult<RowResult<RecentSource[]>>;
 };
 
 export type StageState = "live" | "attention" | "next" | "planned";
-export type Stage = { id: "2A" | "2B" | "2C" | "D3"; title: string; tech: string | null; state: StageState; detail: string | null };
+export type Stage = { id: "2A" | "2B" | "2C" | "3B"; title: string; tech: string | null; state: StageState; detail: string | null };
 
 export type Overview = {
   kb: { total: Count; indexed: Count; inFlight: Count; failed: Count };
@@ -70,6 +71,8 @@ export function stages(i: {
   failed: Count;
   pendingRules: Count;
   slackHandle: string | null;
+  slackOn: boolean;
+  slackLogs: Count;
   channelMin: number;
   dmMin: number;
 }): Stage[] {
@@ -91,7 +94,17 @@ export function stages(i: {
       detail: i.pendingRules ? `${i.pendingRules} ${i.pendingRules === 1 ? "rule" : "rules"} waiting for review` : null,
     },
     { id: "2C", title: "Persona, guardrails & live updates", tech: null, state: "live", detail: null },
-    { id: "D3", title: "Slack bot & conversation logs", tech: i.slackHandle ? `${i.slackHandle} · ${grace}` : grace, state: "next", detail: null },
+    {
+      id: "3B",
+      title: "Slack bot & conversation logs",
+      tech: i.slackHandle ? `${i.slackHandle} · ${grace}` : grace,
+      state: i.slackOn ? "live" : "attention",
+      detail: !i.slackOn
+        ? "Slack integration is switched off — enable it in Settings"
+        : i.slackLogs
+          ? `${i.slackLogs} ${i.slackLogs === 1 ? "conversation" : "conversations"} logged`
+          : null,
+    },
   ];
 }
 
@@ -135,6 +148,8 @@ export function assemble(s: Settled, ctx: { integrations: PublicIntegration[]; r
       failed: kb.failed,
       pendingRules: rules.pending,
       slackHandle: handle,
+      slackOn: Boolean(slackIntegration?.enabled),
+      slackLogs: settledCount(s.slackLogs),
       channelMin: slack.channelMin,
       dmMin: slack.dmMin,
     }),

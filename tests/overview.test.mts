@@ -33,6 +33,7 @@ function allOk() {
     rulesApproved: n(4),
     rulesPending: n(2),
     live: n(0),
+    slackLogs: n(0),
     persona: ok({ data: { name: "Vaishnavi (default)", version: 1, guardrails: ["a", "b", "c", "d"] }, error: null }),
     recent: ok({ data: [{ id: "1", title: "t", source_type: "manual", status: "indexed", chunk_count: 5, created_at: "2026-12-02T10:00:00Z" }], error: null }),
   };
@@ -74,8 +75,8 @@ test("rule counts show unavailable; live updates and persona fall back to 0 / nu
   assert.deepEqual(o.persona, { name: null, version: null, guardrails: 0, liveUpdates: 0 });
 });
 
-test("stages: 2A live / attention (gemini off) / attention (failed); 2B live; 2C live; D3 next, shows handle + grace as tech subtext", () => {
-  const base = { geminiOn: true, indexed: 3, failed: 0, pendingRules: 0, slackHandle: "@growth_head_ai", channelMin: 3, dmMin: 1 };
+test("stages: 2A live / attention (gemini off) / attention (failed); 2B live; 2C live; 3B live / attention (slack off), shows handle + grace as tech subtext", () => {
+  const base = { geminiOn: true, indexed: 3, failed: 0, pendingRules: 0, slackHandle: "@growth_head_ai", slackOn: true, slackLogs: 0, channelMin: 3, dmMin: 1 };
   const s = stages(base);
   assert.deepEqual(
     s.map((x) => [x.id, x.state]),
@@ -83,7 +84,7 @@ test("stages: 2A live / attention (gemini off) / attention (failed); 2B live; 2C
       ["2A", "live"],
       ["2B", "live"],
       ["2C", "live"],
-      ["D3", "next"],
+      ["3B", "live"],
     ],
   );
   assert.equal(s[0].tech, "768d embeddings");
@@ -95,6 +96,9 @@ test("stages: 2A live / attention (gemini off) / attention (failed); 2B live; 2C
   assert.equal(stages({ ...base, slackHandle: null })[3].tech, "grace 3m / 1m");
   assert.match(stages({ ...base, pendingRules: 3 })[1].detail ?? "", /3 rules waiting for review/);
   assert.equal(stages({ ...base, pendingRules: 1 })[1].detail, "1 rule waiting for review");
+  assert.equal(stages({ ...base, slackOn: false })[3].state, "attention");
+  assert.match(stages({ ...base, slackOn: false })[3].detail ?? "", /Slack integration is switched off/);
+  assert.equal(stages({ ...base, slackLogs: 12 })[3].detail, "12 conversations logged");
 });
 
 test("compact: null→— · 950 · 10.2k · 1.2M", () => {

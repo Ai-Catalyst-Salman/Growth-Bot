@@ -46,6 +46,9 @@ export const slackSettingsSchema = z.object({
   grace_window_channel_minutes: z.coerce.number().int().min(0).max(240).default(3),
   grace_window_dm_minutes: z.coerce.number().int().min(0).max(240).default(1),
   log_channel_id: z.union([z.literal(""), slackChannelId]).default(""),
+  growth_head_user_id: z
+    .union([z.literal(""), z.string().trim().toUpperCase().regex(/^[UW][A-Z0-9]{6,}$/, "Slack user IDs look like U0123ABCD")])
+    .default(""),
 });
 
 export const settingsSchemas = {

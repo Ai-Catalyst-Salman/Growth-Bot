@@ -1,0 +1,178 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { friendlyError } from "../knowledge/pipeline.ts";
+import type { RagResult } from "../rag/schema.ts";
+import { ragQuestionSchema } from "../rag/schema.ts";
+import { scrubSecrets } from "../secrets.ts";
+import type { SlackSettings } from "../settings-schema.ts";
+
+/**
+ * Stage 3B Slack bot. Pure logic; all I/O goes through SlackDeps (deps.ts).
+ * Every request is signature-checked; Slack text is untrusted (RAG fences it);
+ * replies are escaped so the bot can never ping @channel/@here/users.
+ */
+
+export const MAX_BODY_BYTES = 64 * 1024;
+export const MAX_SKEW_S = 5 * 60;
+
+/** Slack v0 signing: HMAC-SHA256("v0:{ts}:{body}"), constant-time compare, ±5 min replay window. */
+export function verifySlackSignature(o: { secret: string; timestamp: string | null; signature: string | null; body: string; nowS: number }): boolean {
+  if (!o.secret || !o.timestamp || !o.signature || !/^\d{1,12}$/.test(o.timestamp)) return false;
+  if (Math.abs(o.nowS - Number(o.timestamp)) > MAX_SKEW_S) return false;
+  if (!/^v0=[0-9a-f]{64}$/.test(o.signature)) return false;
+  const expected = Buffer.from(`v0=${createHmac("sha256", o.secret).update(`v0:${o.timestamp}:${o.body}`).digest("hex")}`);
+  const given = Buffer.from(o.signature);
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+type SlackEvent = {
+  type?: string;
+  subtype?: string;
+  user?: string;
+  bot_id?: string;
+  text?: string;
+  channel?: string;
+  channel_type?: string;
+  ts?: string;
+  thread_ts?: string;
+};
+
+export type Question = {
+  eventId: string;
+  channelId: string;
+  channelType: "channel" | "group" | "im";
+  userId: string;
+  text: string;
+  messageTs: string;
+  threadTs: string; // the thread the bot replies in
+  trigger: "mention" | "dm";
+};
+
+export type Action =
+  | { kind: "challenge"; challenge: string }
+  | { kind: "ignore"; reason: string }
+  | { kind: "question"; q: Question }
+  | { kind: "human_reply"; channelId: string; threadTs: string; text: string };
+
+const ID = /^[A-Z0-9]{6,}$/;
+const TS = /^\d{1,12}\.\d{1,8}$/;
+
+/** Removes the leading/inline bot mention token(s). */
+export const stripMentions = (s: string) => s.replace(/<@[A-Z0-9]+(\|[^>]*)?>/g, " ").trim();
+
+/** Decides what an (already signature-verified) Slack payload means. Never throws. */
+export function routeEvent(payload: unknown, settings: SlackSettings): Action {
+  const p = payload as { type?: string; challenge?: unknown; event_id?: unknown; event?: SlackEvent; authorizations?: { user_id?: string }[] } | null;
+  if (p?.type === "url_verification") {
+    return typeof p.challenge === "string" && p.challenge.length <= 200 ? { kind: "challenge", challenge: p.challenge } : { kind: "ignore", reason: "bad challenge" };
+  }
+  if (p?.type !== "event_callback" || !p.event || typeof p.event_id !== "string") return { kind: "ignore", reason: "not an event" };
+  const e = p.event;
+  const botUserId = p.authorizations?.[0]?.user_id;
+  if (e.bot_id || e.subtype || !e.user || (botUserId && e.user === botUserId)) return { kind: "ignore", reason: "bot, self or system message" };
+  if (typeof e.text !== "string" || !e.channel || !ID.test(e.channel) || !ID.test(e.user) || !e.ts || !TS.test(e.ts)) return { kind: "ignore", reason: "malformed" };
+  if (e.thread_ts && !TS.test(e.thread_ts)) return { kind: "ignore", reason: "malformed" };
+
+  const isDm = e.channel_type === "im" || (e.type === "message" && e.channel.startsWith("D"));
+  const allowed = !settings.allowed_channel_ids.length || settings.allowed_channel_ids.includes(e.channel);
+  const base = { eventId: p.event_id.slice(0, 64), channelId: e.channel, userId: e.user, text: stripMentions(e.text), messageTs: e.ts, threadTs: e.thread_ts ?? e.ts };
+
+  if (e.type === "app_mention") {
+    if (isDm || !settings.mention_enabled) return { kind: "ignore", reason: "mentions disabled" };
+    if (!allowed) return { kind: "ignore", reason: "channel not allowed" };
+    return { kind: "question", q: { ...base, channelType: e.channel.startsWith("G") ? "group" : "channel", trigger: "mention" } };
+  }
+  if (e.type !== "message") return { kind: "ignore", reason: "unsupported event" };
+  if (isDm) {
+    if (!settings.dm_enabled) return { kind: "ignore", reason: "DMs disabled" };
+    return { kind: "question", q: { ...base, channelType: "im", trigger: "dm" } };
+  }
+  // Channel message: only used to spot the Growth Head answering a queued thread.
+  // A message that mentions the bot is a question (handled via app_mention), not an override.
+  const mentionsBot = botUserId ? e.text.includes(`<@${botUserId}`) : false;
+  if (e.thread_ts && settings.growth_head_user_id && e.user === settings.growth_head_user_id && !mentionsBot) {
+    return { kind: "human_reply", channelId: e.channel, threadTs: e.thread_ts, text: e.text.slice(0, 4000) };
+  }
+  return { kind: "ignore", reason: "plain channel message" };
+}
+
+/** Plain text for Slack: secrets scrubbed, & < > escaped (no <!channel>, <@U…>, links). */
+export const toSlackText = (s: string) => scrubSecrets(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+export function formatReply(r: Pick<RagResult, "answer" | "citations">): string {
+  const sources = [...new Set(r.citations.map((c) => c.sourceTitle).filter((t): t is string => !!t))].slice(0, 5);
+  return toSlackText(sources.length ? `${r.answer}\n\n_Sources: ${sources.join(", ")}_` : r.answer).slice(0, 3900);
+}
+
+export type LogPatch = Record<string, unknown>;
+
+export type SlackDeps = {
+  /** Inserts a queued log; returns its id, or null if this event/message was already logged. */
+  insertQueued(q: Question, replyDueIso: string): Promise<string | null>;
+  /** Updates a log only while it is still queued; true if it was. */
+  updateIfQueued(id: string, patch: LogPatch): Promise<boolean>;
+  /** queued → responded (atomic); returns the reply text if this caller won the claim. */
+  claimForPost(id: string): Promise<string | null>;
+  update(id: string, patch: LogPatch): Promise<void>;
+  /** queued → human_handled for every queued mention in this thread; returns rows changed. */
+  markHumanHandled(channelId: string, threadTs: string, text: string): Promise<number>;
+  answer(question: string): Promise<RagResult>;
+  post(channelId: string, threadTs: string | null, text: string): Promise<string>;
+  getSettings(): Promise<SlackSettings>;
+  allow(userId: string): boolean;
+  sleep(ms: number): Promise<void>;
+  now(): number;
+};
+
+const safeError = (err: unknown) => scrubSecrets(friendlyError(err)).slice(0, 500);
+
+/** Background job for one question. Never throws: outcomes are recorded on the log row. */
+export async function handleQuestion(deps: SlackDeps, q: Question): Promise<void> {
+  const started = deps.now();
+  const settings = await deps.getSettings();
+  const minutes = q.trigger === "dm" ? settings.grace_window_dm_minutes : settings.grace_window_channel_minutes;
+  const due = started + minutes * 60_000;
+  const id = await deps.insertQueued(q, new Date(due).toISOString());
+  if (!id) return; // duplicate delivery
+
+  try {
+    if (!deps.allow(q.userId)) {
+      await deps.update(id, { status: "skipped", skip_reason: "rate_limited" });
+      return;
+    }
+    const parsed = ragQuestionSchema.safeParse({ question: q.text });
+    if (!parsed.success) {
+      await deps.update(id, { status: "skipped", skip_reason: "invalid_question" });
+      return;
+    }
+    const r = await deps.answer(parsed.data.question);
+    const stillQueued = await deps.updateIfQueued(id, {
+      bot_response: formatReply(r),
+      citations: r.citations,
+      escalated: r.escalated,
+      model_used: r.modelUsed,
+      latency_ms: r.latencyMs,
+    });
+    if (!stillQueued) return; // Growth Head already answered
+
+    const wait = due - deps.now();
+    if (wait > 0) await deps.sleep(wait);
+    const text = await deps.claimForPost(id);
+    if (text === null) return; // Growth Head answered during the window
+
+    // Top-level DMs get an inline reply; everything else replies in its thread.
+    const inline = q.trigger === "dm" && q.threadTs === q.messageTs;
+    const ts = await deps.post(q.channelId, inline ? null : q.threadTs, text);
+    await deps.update(id, { posted_ts: ts, latency_ms: deps.now() - started });
+  } catch (err) {
+    console.error("[slack] question failed:", safeError(err));
+    await deps.update(id, { status: "error", error: safeError(err) }).catch(() => {});
+  }
+}
+
+export async function handleHumanReply(deps: SlackDeps, a: Extract<Action, { kind: "human_reply" }>): Promise<void> {
+  try {
+    await deps.markHumanHandled(a.channelId, a.threadTs, scrubSecrets(a.text));
+  } catch (err) {
+    console.error("[slack] override failed:", safeError(err));
+  }
+}

@@ -10,10 +10,9 @@ const items = [
   { href: "/admin/persona", label: "Persona & guardrails" },
   { href: "/admin/updates", label: "Live updates" },
   { href: "/admin/playground", label: "Test playground" },
+  { href: "/admin/logs", label: "Slack logs" },
   { href: "/admin/settings", label: "Settings & Integrations" },
 ] as const;
-
-const soon = ["Slack logs"];
 
 export function AdminNav() {
   const pathname = usePathname();
@@ -42,12 +41,6 @@ export function AdminNav() {
           </Link>
         );
       })}
-      <p className="mt-5 hidden px-3 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-muted/60 md:block">Coming next</p>
-      {soon.map((label) => (
-        <span key={label} className="hidden cursor-default rounded-lg px-3 py-1.5 text-sm text-muted/60 md:block">
-          {label}
-        </span>
-      ))}
     </nav>
   );
 }
