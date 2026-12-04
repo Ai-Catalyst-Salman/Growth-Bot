@@ -11,7 +11,7 @@ export const EMBEDDING_DIMS = 768;
 export const EMBED_BATCH_SIZE = 100;
 export const TRANSCRIPTION_MODEL = "whisper-large-v3-turbo";
 
-type Common = { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void> };
+type Common = { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; timeoutMs?: number; attempts?: number };
 
 function l2normalize(v: number[]): number[] {
   const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0));
@@ -20,7 +20,7 @@ function l2normalize(v: number[]): number[] {
 
 export async function embedBatch(
   texts: string[],
-  o: Common & { apiKey: string; model: string; title?: string },
+  o: Common & { apiKey: string; model: string; title?: string; taskType?: "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY" },
 ): Promise<number[][]> {
   const fetchImpl = o.fetchImpl ?? fetch;
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(o.model)}:batchEmbedContents`;
@@ -32,7 +32,7 @@ export async function embedBatch(
       requests: batch.map((text) => ({
         model: `models/${o.model}`,
         content: { parts: [{ text }] },
-        taskType: "RETRIEVAL_DOCUMENT",
+        taskType: o.taskType ?? "RETRIEVAL_DOCUMENT",
         ...(o.title ? { title: o.title } : {}),
         outputDimensionality: EMBEDDING_DIMS,
       })),
@@ -44,7 +44,7 @@ export async function embedBatch(
           method: "POST",
           headers: { "Content-Type": "application/json", "x-goog-api-key": o.apiKey },
           body,
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(o.timeoutMs ?? 60_000),
           cache: "no-store",
         });
         if (!res.ok) {
@@ -58,7 +58,7 @@ export async function embedBatch(
         if (!ok) throw new Error("Embedding service returned an unexpected shape");
         return embs.map((e) => l2normalize(e.values as number[]));
       },
-      { sleep: o.sleep },
+      { sleep: o.sleep, attempts: o.attempts },
     );
     out.push(...vectors);
   }
@@ -74,8 +74,9 @@ export const LLM_MAX_OUTPUT_TOKENS = 8192;
  */
 export async function generateJson(
   prompt: { system: string; user: string },
-  o: Common & { provider: "gemini" | "groq"; model: string; apiKey: string; temperature: number },
+  o: Common & { provider: "gemini" | "groq"; model: string; apiKey: string; temperature: number; maxTokens?: number },
 ): Promise<string> {
+  const maxTokens = o.maxTokens ?? LLM_MAX_OUTPUT_TOKENS;
   const fetchImpl = o.fetchImpl ?? fetch;
   const gemini = o.provider === "gemini";
   const name = gemini ? "Gemini" : "Groq";
@@ -92,7 +93,7 @@ export async function generateJson(
           contents: [{ role: "user", parts: [{ text: prompt.user }] }],
           generationConfig: {
             temperature: o.temperature,
-            maxOutputTokens: LLM_MAX_OUTPUT_TOKENS,
+            maxOutputTokens: maxTokens,
             responseMimeType: "application/json",
           },
         }
@@ -103,21 +104,21 @@ export async function generateJson(
             { role: "user", content: prompt.user },
           ],
           temperature: o.temperature,
-          max_tokens: LLM_MAX_OUTPUT_TOKENS,
+          max_tokens: maxTokens,
           response_format: { type: "json_object" },
         },
   );
 
   const data = await withRetry(
     async () => {
-      const res = await fetchImpl(url, { method: "POST", headers, body, signal: AbortSignal.timeout(120_000), cache: "no-store" });
+      const res = await fetchImpl(url, { method: "POST", headers, body, signal: AbortSignal.timeout(o.timeoutMs ?? 120_000), cache: "no-store" });
       if (!res.ok) throw new HttpError(res.status, `${name} generation failed (HTTP ${res.status})`, parseRetryAfter(res.headers.get("retry-after")));
       return (await res.json()) as {
         candidates?: { content?: { parts?: { text?: unknown }[] } }[];
         choices?: { message?: { content?: unknown } }[];
       };
     },
-    { sleep: o.sleep },
+    { sleep: o.sleep, attempts: o.attempts },
   );
 
   const text = gemini

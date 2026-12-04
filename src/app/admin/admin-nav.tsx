@@ -9,6 +9,7 @@ const items = [
   { href: "/admin/knowledge", label: "Knowledge base" },
   { href: "/admin/persona", label: "Persona & guardrails" },
   { href: "/admin/updates", label: "Live updates" },
+  { href: "/admin/playground", label: "Test playground" },
   { href: "/admin/settings", label: "Settings & Integrations" },
 ] as const;
 

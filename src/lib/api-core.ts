@@ -3,7 +3,7 @@ import { ZodError } from "zod";
 import { ServiceUnavailableError } from "./auth-errors.ts";
 import { UserError } from "./knowledge/pipeline.ts";
 import type { ActionResult } from "./settings-schema.ts";
-import { SECRET_PATTERNS } from "./secrets.ts";
+import { scrubSecrets } from "./secrets.ts";
 
 /**
  * Hardened wrapper for admin JSON route handlers (pure + injectable for tests;
@@ -33,11 +33,7 @@ export function isSameOrigin(req: Request): boolean {
   return hosts.includes(originHost);
 }
 
-export function redactSecrets(s: string): string {
-  let out = s.slice(0, 1000);
-  for (const re of SECRET_PATTERNS) out = out.replace(re, (m, keep?: string) => (typeof keep === "string" ? `${keep}[redacted]@` : "[redacted]"));
-  return out;
-}
+export const redactSecrets = (s: string): string => scrubSecrets(s.slice(0, 1000));
 
 export function createAdminRoute(getAdmin: () => Promise<RouteAdmin | null>) {
   return function adminRoute(handler: Handler) {

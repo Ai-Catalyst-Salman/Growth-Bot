@@ -9,3 +9,10 @@ export const SECRET_PATTERNS: RegExp[] = [
 
 /** `search` ignores the global flag's lastIndex, so this is stateless. */
 export const looksLikeSecret = (s: string) => SECRET_PATTERNS.some((re) => s.search(re) !== -1);
+
+/** Replaces secret-shaped substrings (keeps a connection string's scheme + user). No length cap. */
+export function scrubSecrets(s: string): string {
+  let out = s;
+  for (const re of SECRET_PATTERNS) out = out.replace(re, (_m, keep?: string) => (typeof keep === "string" ? `${keep}[redacted]@` : "[redacted]"));
+  return out;
+}

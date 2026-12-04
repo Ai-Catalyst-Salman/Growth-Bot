@@ -26,6 +26,9 @@ export default function CommandCenter() {
           <Link href="/admin/knowledge" className={buttonStyles("primary")}>
             + Add Knowledge
           </Link>
+          <Link href="/admin/playground" className={buttonStyles("secondary")}>
+            Test playground
+          </Link>
           <Link href="/admin/settings" className={buttonStyles("secondary")}>
             Manage Integrations
           </Link>
