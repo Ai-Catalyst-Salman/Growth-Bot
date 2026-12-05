@@ -135,7 +135,7 @@ function fakeDeps(over: Partial<SlackDeps> & { duringSleep?: (d: SlackDeps) => P
     async insertQueued(q, due) {
       if ([...rows.values()].some((r) => r.event_id === q.eventId)) return null;
       const id = `log${rows.size + 1}`;
-      rows.set(id, { event_id: q.eventId, channel_id: q.channelId, thread_ts: q.threadTs, trigger: q.trigger, status: "queued", reply_due_at: due });
+      rows.set(id, { event_id: q.eventId, channel_id: q.channelId, thread_ts: q.threadTs, message_ts: q.messageTs, trigger: q.trigger, status: "queued", reply_due_at: due });
       return id;
     },
     async updateIfQueued(id, patch) {
@@ -162,6 +162,9 @@ function fakeDeps(over: Partial<SlackDeps> & { duringSleep?: (d: SlackDeps) => P
         }
       }
       return n;
+    },
+    async listQueuedBefore() {
+      return [...rows.entries()].filter(([, r]) => r.status === "queued").map(([id, r]) => ({ id, ...r }) as never);
     },
     answer: async () => RESULT,
     async post(channel, thread, text) {
@@ -263,6 +266,54 @@ test("failures are logged as error with secrets scrubbed, never thrown", async (
   const row = f.rows.get("log1")!;
   assert.equal(row.status, "error");
   assert.doesNotMatch(String(row.error), /gsk_/);
+  assert.equal(f.posts.length, 0);
+});
+
+// ---------------------------------------------------------------------------- restart recovery
+
+test("recovery: drafted reply is posted once at its due time; undrafted one is marked interrupted; human-handled is left alone", async () => {
+  const f = fakeDeps();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  f.rows.set("a", { channel_id: "C0CHAN01", thread_ts: "1.1", message_ts: "1.1", trigger: "mention", status: "queued", bot_response: "drafted", reply_due_at: iso(f.d.now() + 90_000) });
+  f.rows.set("b", { channel_id: "C0CHAN01", thread_ts: "2.2", message_ts: "2.2", trigger: "mention", status: "queued", bot_response: null, reply_due_at: iso(f.d.now()) });
+  f.rows.set("c", { channel_id: "D0DMCHAN", thread_ts: "3.3", message_ts: "3.3", trigger: "dm", status: "queued", bot_response: "overdue dm", reply_due_at: iso(f.d.now() - 60_000) });
+  f.rows.set("d", { channel_id: "C0CHAN01", thread_ts: "4.4", message_ts: "4.4", trigger: "mention", status: "human_handled", bot_response: "x", reply_due_at: iso(0) });
+  const slept: number[] = [];
+  const sleep = f.d.sleep;
+  f.d.sleep = async (ms) => {
+    slept.push(ms);
+    await sleep(ms);
+  };
+
+  await slack.recoverQueued(f.d, f.d.now());
+  assert.deepEqual(slept, [90_000]); // overdue DM posts immediately
+  assert.deepEqual(
+    f.posts.map((p) => [p.channel, p.thread, p.text]).sort(),
+    [
+      ["C0CHAN01", "1.1", "drafted"],
+      ["D0DMCHAN", null, "overdue dm"],
+    ],
+  );
+  assert.equal(f.rows.get("a")!.status, "responded");
+  assert.equal(f.rows.get("b")!.status, "error");
+  assert.equal(f.rows.get("b")!.error, slack.INTERRUPTED);
+  assert.equal(f.rows.get("d")!.status, "human_handled");
+
+  await slack.recoverQueued(f.d, f.d.now()); // a second boot does nothing
+  assert.equal(f.posts.length, 2);
+});
+
+test("recovery: Growth Head replying during the resumed wait still cancels the post", async () => {
+  const f = fakeDeps({ duringSleep: (d) => d.markHumanHandled("C0CHAN01", "1.1", "mine").then(() => {}) });
+  f.rows.set("a", { channel_id: "C0CHAN01", thread_ts: "1.1", message_ts: "1.1", trigger: "mention", status: "queued", bot_response: "drafted", reply_due_at: new Date(f.d.now() + 30_000).toISOString() });
+  await slack.recoverQueued(f.d, f.d.now());
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.rows.get("a")!.status, "human_handled");
+});
+
+test("recovery: a failing database read is logged, never thrown", async () => {
+  const f = fakeDeps({ listQueuedBefore: async () => Promise.reject(new Error("db down")) });
+  await slack.recoverQueued(f.d, f.d.now());
   assert.equal(f.posts.length, 0);
 });
 

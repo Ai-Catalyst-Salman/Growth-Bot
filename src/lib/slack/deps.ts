@@ -4,7 +4,7 @@ import { getSecret, getSettings } from "@/lib/config";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { answerQuestion, createLimiter } from "../rag/core.ts";
 import { createRagDeps } from "../rag/deps.ts";
-import type { SlackDeps } from "./core.ts";
+import type { QueuedRow, SlackDeps } from "./core.ts";
 
 /** Real wiring (service role). Only reached after the Slack signature is verified. */
 
@@ -75,6 +75,19 @@ export function createSlackDeps(): SlackDeps {
         .select("id");
       if (error) fail("update", error.message);
       return data?.length ?? 0;
+    },
+
+    async listQueuedBefore(beforeIso) {
+      const { data, error } = await db
+        .from("slack_logs")
+        .select("id, channel_id, thread_ts, message_ts, trigger, bot_response, reply_due_at")
+        .eq("status", "queued")
+        .lt("created_at", beforeIso)
+        .in("trigger", ["mention", "dm"])
+        .order("created_at")
+        .limit(200);
+      if (error) fail("read", error.message);
+      return (data ?? []) as QueuedRow[];
     },
 
     answer: (question) => answerQuestion(createRagDeps(), { question }),

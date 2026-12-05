@@ -105,6 +105,16 @@ export function formatReply(r: Pick<RagResult, "answer" | "citations">): string 
 
 export type LogPatch = Record<string, unknown>;
 
+export type QueuedRow = {
+  id: string;
+  channel_id: string;
+  thread_ts: string;
+  message_ts: string;
+  trigger: "mention" | "dm";
+  bot_response: string | null;
+  reply_due_at: string | null;
+};
+
 export type SlackDeps = {
   /** Inserts a queued log; returns its id, or null if this event/message was already logged. */
   insertQueued(q: Question, replyDueIso: string): Promise<string | null>;
@@ -115,6 +125,8 @@ export type SlackDeps = {
   update(id: string, patch: LogPatch): Promise<void>;
   /** queued → human_handled for every queued mention in this thread; returns rows changed. */
   markHumanHandled(channelId: string, threadTs: string, text: string): Promise<number>;
+  /** Rows still queued that were created before `beforeIso` (i.e. by a previous server process). */
+  listQueuedBefore(beforeIso: string): Promise<QueuedRow[]>;
   answer(question: string): Promise<RagResult>;
   post(channelId: string, threadTs: string | null, text: string): Promise<string>;
   getSettings(): Promise<SlackSettings>;
@@ -154,19 +166,59 @@ export async function handleQuestion(deps: SlackDeps, q: Question): Promise<void
     });
     if (!stillQueued) return; // Growth Head already answered
 
-    const wait = due - deps.now();
-    if (wait > 0) await deps.sleep(wait);
-    const text = await deps.claimForPost(id);
-    if (text === null) return; // Growth Head answered during the window
-
-    // Top-level DMs get an inline reply; everything else replies in its thread.
-    const inline = q.trigger === "dm" && q.threadTs === q.messageTs;
-    const ts = await deps.post(q.channelId, inline ? null : q.threadTs, text);
-    await deps.update(id, { posted_ts: ts, latency_ms: deps.now() - started });
+    await postWhenDue(deps, id, { channelId: q.channelId, threadTs: q.threadTs, messageTs: q.messageTs, trigger: q.trigger }, due, started);
   } catch (err) {
     console.error("[slack] question failed:", safeError(err));
     await deps.update(id, { status: "error", error: safeError(err) }).catch(() => {});
   }
+}
+
+type Target = { channelId: string; threadTs: string; messageTs: string; trigger: "mention" | "dm" };
+
+/** Sleeps until `due`, then posts only if the queued → responded claim wins. */
+async function postWhenDue(deps: SlackDeps, id: string, t: Target, due: number, started: number | null): Promise<void> {
+  const wait = due - deps.now();
+  if (wait > 0) await deps.sleep(wait);
+  const text = await deps.claimForPost(id);
+  if (text === null) return; // Growth Head answered during the window
+
+  // Top-level DMs get an inline reply; everything else replies in its thread.
+  const inline = t.trigger === "dm" && t.threadTs === t.messageTs;
+  const ts = await deps.post(t.channelId, inline ? null : t.threadTs, text);
+  await deps.update(id, started === null ? { posted_ts: ts } : { posted_ts: ts, latency_ms: deps.now() - started });
+}
+
+export const INTERRUPTED = "Interrupted by a server restart before an answer was ready";
+
+/**
+ * Run once at server start (not awaited): grace-window waits die with the old process.
+ * Drafted answers are posted at their due time (now, if overdue); undrafted ones are marked error.
+ * Only rows created before this boot are touched, so live requests are never raced.
+ */
+export async function recoverQueued(deps: SlackDeps, bootMs: number): Promise<void> {
+  let rows: QueuedRow[];
+  try {
+    rows = await deps.listQueuedBefore(new Date(bootMs).toISOString());
+  } catch (err) {
+    console.error("[slack] recovery failed:", safeError(err));
+    return;
+  }
+  await Promise.all(
+    rows.map(async (r) => {
+      try {
+        if (!r.bot_response) {
+          await deps.updateIfQueued(r.id, { status: "error", error: INTERRUPTED });
+          return;
+        }
+        const due = r.reply_due_at ? Date.parse(r.reply_due_at) : 0;
+        await postWhenDue(deps, r.id, { channelId: r.channel_id, threadTs: r.thread_ts, messageTs: r.message_ts, trigger: r.trigger }, Number.isFinite(due) ? due : 0, null);
+      } catch (err) {
+        console.error("[slack] recovery post failed:", safeError(err));
+        await deps.update(r.id, { status: "error", error: safeError(err) }).catch(() => {});
+      }
+    }),
+  );
+  if (rows.length) console.log(`[slack] recovered ${rows.length} queued ${rows.length === 1 ? "reply" : "replies"} after restart`);
 }
 
 export async function handleHumanReply(deps: SlackDeps, a: Extract<Action, { kind: "human_reply" }>): Promise<void> {
