@@ -3,6 +3,8 @@ export const SECRET_PATTERNS: RegExp[] = [
   /AIza[0-9A-Za-z_-]{10,}/g, // Google API keys
   /gsk_[0-9A-Za-z]{10,}/g, // Groq
   /xox[abprs]-[0-9A-Za-z-]+/g, // Slack
+  /nvapi-[0-9A-Za-z_-]{10,}/g, // NVIDIA NIM
+  /\bsk-[0-9A-Za-z_-]{16,}/g, // OpenAI-style keys (OpenRouter sk-or-…, Together, etc.)
   /eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]+\.[0-9A-Za-z_-]+/g, // JWTs
   /(\w+:\/\/[^:/\s]+:)[^@\s]+@/g, // passwords in connection strings
 ];

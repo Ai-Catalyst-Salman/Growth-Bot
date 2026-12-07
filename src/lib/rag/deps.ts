@@ -1,9 +1,9 @@
 import "server-only";
-import { getSecret, getSettings } from "@/lib/config";
+import { getSecret, getSettings, resolveLlmTarget } from "@/lib/config";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { embedBatch, generateJson } from "../knowledge/providers.ts";
+import { embedBatch } from "../knowledge/providers.ts";
+import { generateWithFallback } from "../llm/core.ts";
 import { getActivePersona } from "../persona/deps.ts";
-import { withFallback } from "../rules/core.ts";
 import { listActiveUpdates } from "../updates/deps.ts";
 import type { Generated, RagDeps } from "./core.ts";
 import type { Chunk } from "./schema.ts";
@@ -60,23 +60,15 @@ export function createRagDeps(): RagDeps {
       return data ?? [];
     },
 
-    async generate(prompt) {
+    async generate(prompt): Promise<Generated> {
       const llm = await getSettings("llm");
-      const call = (provider: "gemini" | "groq", model: string, usedFallback: boolean) => async (): Promise<Generated> => ({
-        text: await generateJson(prompt, {
-          provider,
-          model,
-          apiKey: await getSecret(provider, "api_key"),
-          temperature: llm.temperature,
-          maxTokens: llm.max_output_tokens,
-          timeoutMs: GENERATE_TIMEOUT_MS,
-          attempts: ATTEMPTS,
-        }),
-        model,
-        usedFallback,
+      return generateWithFallback(prompt, llm, {
+        resolve: resolveLlmTarget,
+        temperature: llm.temperature,
+        maxTokens: llm.max_output_tokens,
+        timeoutMs: GENERATE_TIMEOUT_MS,
+        attempts: ATTEMPTS,
       });
-      const fb = llm.fallback_provider;
-      return withFallback(call(llm.provider, llm.model, false), fb !== "none" && llm.fallback_model ? call(fb, llm.fallback_model, true) : null);
     },
   };
 }

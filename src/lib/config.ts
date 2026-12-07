@@ -1,7 +1,11 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { decryptJson } from "@/lib/crypto";
+import { assertPublicUrl } from "@/lib/integrations/net-guard";
+import type { LlmTarget } from "@/lib/llm/core";
 import {
+  customLlmId,
+  normalizeLlmBaseUrl,
   settingsSchemas,
   type PublicIntegration,
   type ProviderType,
@@ -187,6 +191,25 @@ export async function getSecret(slug: Extract<ProviderType, "gemini" | "groq" | 
   const value = (await getIntegrationSecrets(slug))[field];
   if (!value) throw new Error(`Integration "${slug}" has no "${field}" configured`);
   return value;
+}
+
+/**
+ * Resolves an LLM settings provider id to a callable target (server only).
+ * Custom providers must be enabled, keyed, and point at a public https host.
+ */
+export async function resolveLlmTarget(provider: string): Promise<LlmTarget> {
+  if (provider === "gemini" || provider === "groq") {
+    return { kind: provider, apiKey: await getSecret(provider, "api_key"), label: provider === "gemini" ? "Gemini" : "Groq" };
+  }
+  const id = customLlmId(provider);
+  const row = id ? await findRow(id) : undefined;
+  if (!row || row.provider !== "openai_compatible") throw new Error("Custom LLM provider not found — pick another in Admin → Settings");
+  if (!row.enabled) throw new Error(`"${row.name}" is disabled in Admin → Settings`);
+  const apiKey = (await getIntegrationSecrets(row.id)).api_key;
+  if (!apiKey) throw new Error(`"${row.name}" has no API key configured`);
+  const baseUrl = normalizeLlmBaseUrl((row.config as Record<string, string>).base_url ?? "");
+  await assertPublicUrl(baseUrl); // SSRF guard: re-checked at call time (DNS can change)
+  return { kind: "openai_compatible", apiKey, baseUrl, label: row.name };
 }
 
 /** Raw encrypted blob for internal merge-on-save (server only). */

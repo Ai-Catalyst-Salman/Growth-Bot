@@ -6,20 +6,53 @@ import type { EmbeddingSettings, LlmSettings } from "@/lib/settings-schema";
 import { saveSettings } from "./actions";
 import { useServerAction } from "./use-action";
 
+type CustomProvider = { value: string; name: string; enabled: boolean; models: string[] };
+
 type Props = {
   llm: LlmSettings;
   embedding: EmbeddingSettings;
   modelOptions: { gemini: string[]; groq: string[]; embedding: string[] };
+  customProviders: CustomProvider[];
 };
 
-export function ModelSettingsForm({ llm: initialLlm, embedding: initialEmb, modelOptions }: Props) {
+/** Built-ins + enabled custom providers; a selected-but-disabled/deleted one stays visible so it isn't silently swapped. */
+function ProviderOptions({ custom, selected }: { custom: CustomProvider[]; selected: string }) {
+  const known = new Set(["none", "gemini", "groq", ...custom.map((c) => c.value)]);
+  return (
+    <>
+      <option value="gemini">Gemini</option>
+      <option value="groq">Groq</option>
+      {custom
+        .filter((c) => c.enabled || c.value === selected)
+        .map((c) => (
+          <option key={c.value} value={c.value}>
+            {c.name}
+            {c.enabled ? "" : " (disabled)"}
+          </option>
+        ))}
+      {!known.has(selected) && <option value={selected}>Deleted provider</option>}
+    </>
+  );
+}
+
+export function ModelSettingsForm({ llm: initialLlm, embedding: initialEmb, modelOptions, customProviders }: Props) {
   const [llm, setLlm] = useState(initialLlm);
   const [emb, setEmb] = useState(initialEmb);
   const llmAction = useServerAction();
   const embAction = useServerAction();
 
-  const optionsFor = (p: string) => (p === "groq" ? modelOptions.groq : p === "gemini" ? modelOptions.gemini : []);
+  const optionsFor = (p: string) =>
+    p === "groq"
+      ? modelOptions.groq
+      : p === "gemini"
+        ? modelOptions.gemini
+        : (customProviders.find((c) => c.value === p)?.models ?? []);
   const noLists = !modelOptions.gemini.length && !modelOptions.groq.length;
+  /** Switching provider pre-fills its first model when the current one doesn't belong to it. */
+  const pickModel = (p: string, current: string) => {
+    const opts = optionsFor(p);
+    return opts.length && !opts.includes(current) ? opts[0] : current;
+  };
 
   return (
     <Card>
@@ -56,10 +89,9 @@ export function ModelSettingsForm({ llm: initialLlm, embedding: initialEmb, mode
             <Select
               id="llm-provider"
               value={llm.provider}
-              onChange={(e) => setLlm({ ...llm, provider: e.target.value as LlmSettings["provider"] })}
+              onChange={(e) => setLlm({ ...llm, provider: e.target.value, model: pickModel(e.target.value, llm.model) })}
             >
-              <option value="gemini">Gemini</option>
-              <option value="groq">Groq</option>
+              <ProviderOptions custom={customProviders} selected={llm.provider} />
             </Select>
           </Field>
           <Field label="Chat model" htmlFor="llm-model">
@@ -76,11 +108,12 @@ export function ModelSettingsForm({ llm: initialLlm, embedding: initialEmb, mode
             <Select
               id="llm-fb-provider"
               value={llm.fallback_provider}
-              onChange={(e) => setLlm({ ...llm, fallback_provider: e.target.value as LlmSettings["fallback_provider"] })}
+              onChange={(e) =>
+                setLlm({ ...llm, fallback_provider: e.target.value, fallback_model: pickModel(e.target.value, llm.fallback_model) })
+              }
             >
               <option value="none">None</option>
-              <option value="gemini">Gemini</option>
-              <option value="groq">Groq</option>
+              <ProviderOptions custom={customProviders} selected={llm.fallback_provider} />
             </Select>
           </Field>
           <Field label="Fallback model" htmlFor="llm-fb-model">

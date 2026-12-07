@@ -3,7 +3,8 @@ import { requireAdmin } from "@/lib/auth";
 import { getRuntimeConfig, listIntegrationsPublic } from "@/lib/config";
 import { ModelSettingsForm } from "./model-settings-form";
 import { SlackSettingsForm } from "./slack-settings-form";
-import { IntegrationsSection } from "./integrations-section";
+import { splitModels, toCustomLlmProvider } from "@/lib/settings-schema";
+import { IntegrationsSection, LlmProvidersSection } from "./integrations-section";
 
 export default function SettingsPage() {
   return (
@@ -31,6 +32,9 @@ async function SettingsContent() {
   const byslug = (s: string) => integrations.find((i) => i.slug === s);
   const gemini = byslug("gemini")?.last_test_details;
   const groq = byslug("groq")?.last_test_details;
+  const customProviders = integrations
+    .filter((i) => i.provider === "openai_compatible")
+    .map((i) => ({ value: toCustomLlmProvider(i.id), name: i.name, enabled: i.enabled, models: splitModels(i.config.models) }));
 
   return (
     <>
@@ -42,8 +46,10 @@ async function SettingsContent() {
           groq: groq?.models ?? [],
           embedding: gemini?.embedding_models ?? [],
         }}
+        customProviders={customProviders}
       />
       <SlackSettingsForm slack={cfg.slack} />
+      <LlmProvidersSection integrations={integrations} />
       <IntegrationsSection integrations={integrations} />
     </>
   );

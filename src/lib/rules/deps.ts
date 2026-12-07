@@ -1,9 +1,9 @@
 import "server-only";
-import { getSecret, getSettings } from "@/lib/config";
+import { getSettings, resolveLlmTarget } from "@/lib/config";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { generateJson } from "../knowledge/providers.ts";
+import { generateWithFallback } from "../llm/core.ts";
 import { UserError } from "../knowledge/pipeline.ts";
-import { ruleHash, withFallback, type RuleDeps } from "./core.ts";
+import { ruleHash, type RuleDeps } from "./core.ts";
 import { PRIORITY, type manualRuleSchema, type reviewSchema, type Rule, type RuleStatus } from "./schema.ts";
 import type { z } from "zod";
 
@@ -44,10 +44,8 @@ export function createRuleDeps(): RuleDeps {
 
     async generate(prompt) {
       const llm = await getSettings("llm");
-      const call = (provider: "gemini" | "groq", model: string) => async () =>
-        generateJson(prompt, { provider, model, apiKey: await getSecret(provider, "api_key"), temperature: EXTRACTION_TEMPERATURE });
-      const fb = llm.fallback_provider;
-      return withFallback(call(llm.provider, llm.model), fb !== "none" && llm.fallback_model ? call(fb, llm.fallback_model) : null);
+      const { text } = await generateWithFallback(prompt, llm, { resolve: resolveLlmTarget, temperature: EXTRACTION_TEMPERATURE });
+      return text;
     },
 
     async replacePendingRules(id, rules) {

@@ -16,10 +16,26 @@ const modelName = z
   .max(120)
   .regex(/^[A-Za-z0-9._:/-]+$/, "Only letters, numbers and . _ : / - allowed");
 
+/** "gemini" | "groq" | "custom:<integration uuid>" (an OpenAI-compatible provider row). */
+const CUSTOM_LLM_PREFIX = "custom:";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function customLlmId(provider: string): string | null {
+  if (!provider.startsWith(CUSTOM_LLM_PREFIX)) return null;
+  const id = provider.slice(CUSTOM_LLM_PREFIX.length);
+  return UUID_RE.test(id) ? id.toLowerCase() : null;
+}
+export const toCustomLlmProvider = (integrationId: string) => `${CUSTOM_LLM_PREFIX}${integrationId}`;
+
+const llmProvider = z
+  .string()
+  .trim()
+  .refine((p) => p === "gemini" || p === "groq" || customLlmId(p) !== null, "Unknown chat provider");
+
 export const llmSettingsSchema = z.object({
-  provider: z.enum(["gemini", "groq"]).default("gemini"),
+  provider: llmProvider.default("gemini"),
   model: modelName.default("gemini-3.5-flash-lite"),
-  fallback_provider: z.enum(["none", "gemini", "groq"]).default("groq"),
+  fallback_provider: z.union([z.literal("none"), llmProvider]).default("groq"),
   fallback_model: z.string().trim().max(120).default("openai/gpt-oss-120b"),
   temperature: z.coerce.number().min(0).max(2).default(0.4),
   max_output_tokens: z.coerce.number().int().min(64).max(32768).default(1024),
@@ -72,11 +88,54 @@ export type RuntimeSettings = {
 // Integration providers
 // ---------------------------------------------------------------------------
 
-export const PROVIDER_TYPES = ["gemini", "groq", "slack", "postgres", "rest_api", "webhook"] as const;
+export const PROVIDER_TYPES = ["gemini", "groq", "slack", "postgres", "rest_api", "webhook", "openai_compatible"] as const;
 export type ProviderType = (typeof PROVIDER_TYPES)[number];
 
-export const CUSTOM_PROVIDER_TYPES = ["postgres", "rest_api", "webhook"] as const;
+export const CUSTOM_PROVIDER_TYPES = ["postgres", "rest_api", "webhook", "openai_compatible"] as const;
 export type CustomProviderType = (typeof CUSTOM_PROVIDER_TYPES)[number];
+/** Non-LLM custom types shown in the generic "Custom integrations" section. */
+export const GENERIC_CUSTOM_TYPES = ["postgres", "rest_api", "webhook"] as const satisfies readonly CustomProviderType[];
+
+// ---------------------------------------------------------------------------
+// Custom LLM providers (OpenAI-compatible /chat/completions)
+// ---------------------------------------------------------------------------
+
+export const MAX_CUSTOM_MODELS = 50;
+const MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,120}$/; // same charset as the chat model setting
+
+/**
+ * Canonical base URL for an OpenAI-compatible API: https only in production,
+ * no credentials / query / fragment, trailing slashes stripped. Throws a
+ * user-facing Error.
+ */
+export function normalizeLlmBaseUrl(raw: string, production = process.env.NODE_ENV === "production"): string {
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    throw new Error("Base URL is not a valid URL");
+  }
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && !production)) {
+    throw new Error(production ? "Base URL must start with https://" : "Base URL must start with http:// or https://");
+  }
+  if (u.username || u.password) throw new Error("Put the API key in the API key field, not in the URL");
+  if (u.search || u.hash) throw new Error("Base URL must not contain ? or #");
+  const path = u.pathname.replace(/\/+$/, "");
+  if (/\/chat\/completions$/i.test(path)) throw new Error("Use the base URL (e.g. …/v1), without /chat/completions");
+  return `${u.origin}${path}`;
+}
+
+/** Lenient split of an already-validated stored model list (for UI). */
+export const splitModels = (raw: string | undefined): string[] => (raw ?? "").split(/[\s,]+/).filter(Boolean);
+
+/** Parses "a, b\nc" into unique model ids. Throws a user-facing Error. */
+export function parseModelList(raw: string): string[] {
+  const ids = [...new Set(raw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean))];
+  const bad = ids.find((id) => !MODEL_ID_RE.test(id));
+  if (bad) throw new Error(`Model ID "${bad.slice(0, 40)}" has invalid characters`);
+  if (ids.length > MAX_CUSTOM_MODELS) throw new Error(`At most ${MAX_CUSTOM_MODELS} model IDs`);
+  return ids;
+}
 
 export type SecretFieldDef = {
   key: string;
@@ -194,6 +253,29 @@ export const PROVIDERS: Record<ProviderType, ProviderDef> = {
     ],
     configFields: [{ key: "url", label: "Webhook URL", type: "url", placeholder: "https://hooks.example.com/…", required: true }],
   },
+  openai_compatible: {
+    label: "OpenAI-compatible LLM",
+    description: "Any /chat/completions API (NVIDIA NIM, OpenRouter, Together…). Test sends a real 1-line prompt.",
+    secretFields: [{ key: "api_key", label: "API key", placeholder: "nvapi-… / sk-…", required: true }],
+    configFields: [
+      {
+        key: "base_url",
+        label: "Base URL",
+        type: "url",
+        placeholder: "https://integrate.api.nvidia.com/v1",
+        required: true,
+        help: "Without /chat/completions. https:// required in production.",
+      },
+      {
+        key: "models",
+        label: "Model IDs",
+        type: "text",
+        placeholder: "nvidia/nemotron-3-ultra-550b-a55b",
+        required: true,
+        help: "Comma-separated. These appear in the AI models dropdowns.",
+      },
+    ],
+  },
 };
 
 /** Validates the non-secret config object for a provider. */
@@ -225,6 +307,18 @@ export function validateProviderConfig(provider: ProviderType, input: Record<str
       continue;
     }
     if (raw) out[f.key] = raw;
+  }
+  if (provider === "openai_compatible") {
+    try {
+      if (out.base_url) out.base_url = normalizeLlmBaseUrl(out.base_url);
+    } catch (e) {
+      errors.push((e as Error).message);
+    }
+    try {
+      if (out.models) out.models = parseModelList(out.models).join(", ");
+    } catch (e) {
+      errors.push((e as Error).message);
+    }
   }
   return { config: out, errors };
 }

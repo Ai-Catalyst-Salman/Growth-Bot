@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Button, Card, Chip, Field, Input, Notice, Select, StatusBadge, Toggle, cn } from "@/components/ui";
-import { PROVIDERS, type PublicIntegration } from "@/lib/settings-schema";
+import { PROVIDERS, splitModels, type PublicIntegration } from "@/lib/settings-schema";
 import { deleteIntegration, saveIntegration, testIntegration } from "./actions";
 import { useServerAction } from "./use-action";
 
@@ -33,6 +33,10 @@ export function IntegrationCard({ integration: i }: { integration: PublicIntegra
   const save = useServerAction();
   const test = useServerAction();
   const del = useServerAction();
+  const isLlm = i.provider === "openai_compatible";
+  const savedModels = isLlm ? splitModels(i.config.models) : [];
+  const [testModel, setTestModel] = useState(savedModels[0] ?? "");
+  const modelToTest = savedModels.includes(testModel) ? testModel : savedModels[0];
 
   const base = initialConfig(i);
   const dirty =
@@ -66,7 +70,7 @@ export function IntegrationCard({ integration: i }: { integration: PublicIntegra
 
   function onTest() {
     test.run(
-      () => testIntegration(i.id),
+      () => testIntegration(i.id, isLlm ? modelToTest : undefined),
       (res) => {
         const r = res.data;
         if (r) {
@@ -219,14 +223,28 @@ export function IntegrationCard({ integration: i }: { integration: PublicIntegra
           </div>
           <div className="flex items-center gap-2">
             {dirty && <span className="text-xs text-muted">Unsaved changes</span>}
+            {isLlm && savedModels.length > 1 && (
+              <Select
+                aria-label="Model to test"
+                value={modelToTest}
+                onChange={(e) => setTestModel(e.target.value)}
+                className="max-w-56 font-mono text-xs"
+              >
+                {savedModels.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </Select>
+            )}
             <Button
               type="button"
               variant="secondary"
               onClick={onTest}
-              disabled={test.pending || dirty}
+              disabled={test.pending || dirty || (isLlm && !modelToTest)}
               title={dirty ? "Save your changes first" : undefined}
             >
-              {test.pending ? "Testing…" : "Test connection"}
+              {test.pending ? "Testing…" : isLlm ? "Test model" : "Test connection"}
             </Button>
             <Button type="submit" disabled={save.pending || !dirty}>
               {save.pending ? "Saving…" : "Save"}

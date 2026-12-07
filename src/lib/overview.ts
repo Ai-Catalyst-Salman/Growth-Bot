@@ -1,6 +1,7 @@
 import "server-only";
 import { getRuntimeConfig, listIntegrationsPublic } from "@/lib/config";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { customLlmId } from "@/lib/settings-schema";
 import { assemble, type Overview, type Settled } from "./overview-core.ts";
 
 /** Overview plus the moment it was read (used for relative times — keeps render pure). */
@@ -45,5 +46,11 @@ export async function getOverview(): Promise<OverviewData> {
     getRuntimeConfig(),
   ]);
   const settled = Object.fromEntries(keys.map((k, i) => [k, results[i]])) as unknown as Settled;
-  return { ...assemble(settled, { integrations, runtime }), asOf };
+  // Show custom LLM providers by display name instead of "custom:<uuid>".
+  const label = (p: string) => {
+    const id = customLlmId(p);
+    return id ? (integrations.find((i) => i.id === id)?.name ?? "Deleted provider") : p;
+  };
+  const llm = { ...runtime.llm, provider: label(runtime.llm.provider), fallback_provider: label(runtime.llm.fallback_provider) };
+  return { ...assemble(settled, { integrations, runtime: { ...runtime, llm } }), asOf };
 }

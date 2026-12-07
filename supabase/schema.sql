@@ -134,7 +134,7 @@ create table if not exists public.external_integrations (
   id                uuid primary key default gen_random_uuid(),
   slug              text unique,   -- set only for built-ins: 'gemini' | 'groq' | 'slack'
   name              text not null check (char_length(name) between 1 and 80),
-  provider          text not null check (provider in ('gemini','groq','slack','postgres','rest_api','webhook')),
+  provider          text not null,  -- allowed values: see external_integrations_provider_check below
   is_builtin        boolean not null default false,
   enabled           boolean not null default false,
   config            jsonb not null default '{}'::jsonb,  -- non-secret settings (URLs, ssl mode, etc.)
@@ -150,6 +150,11 @@ create table if not exists public.external_integrations (
   updated_at        timestamptz not null default now(),
   constraint builtin_has_slug check (not is_builtin or slug is not null)
 );
+
+-- Idempotent: re-running upgrades existing databases (adds 'openai_compatible' custom LLM providers).
+alter table public.external_integrations drop constraint if exists external_integrations_provider_check;
+alter table public.external_integrations add constraint external_integrations_provider_check
+  check (provider in ('gemini','groq','slack','postgres','rest_api','webhook','openai_compatible'));
 
 create index if not exists idx_external_integrations_provider on public.external_integrations (provider);
 

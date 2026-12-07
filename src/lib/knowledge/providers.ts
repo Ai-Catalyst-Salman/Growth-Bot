@@ -67,22 +67,40 @@ export async function embedBatch(
 
 export const LLM_MAX_OUTPUT_TOKENS = 8192;
 
+export type LlmKind = "gemini" | "groq" | "openai_compatible";
+
+/**
+ * Custom providers get no JSON mode (many NIM/OpenRouter models reject
+ * response_format), so pull the JSON object out of reasoning tags / code fences.
+ */
+export function extractJsonObject(text: string): string {
+  const t = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const start = t.indexOf("{");
+  const end = t.lastIndexOf("}");
+  return start !== -1 && end > start ? t.slice(start, end + 1) : t;
+}
+
 /**
  * One JSON-mode chat call (no tools, no streaming). Returns the model's raw text;
  * the caller validates it. Gemini: JSON mime type, default thinking (Gemini 3.x
  * rejects thinkingBudget 0). Groq: OpenAI-compatible JSON object mode.
+ * openai_compatible: POST {baseUrl}/chat/completions, Bearer auth, no redirects.
  */
 export async function generateJson(
   prompt: { system: string; user: string },
-  o: Common & { provider: "gemini" | "groq"; model: string; apiKey: string; temperature: number; maxTokens?: number },
+  o: Common & { provider: LlmKind; model: string; apiKey: string; temperature: number; maxTokens?: number; baseUrl?: string; label?: string },
 ): Promise<string> {
   const maxTokens = o.maxTokens ?? LLM_MAX_OUTPUT_TOKENS;
   const fetchImpl = o.fetchImpl ?? fetch;
   const gemini = o.provider === "gemini";
-  const name = gemini ? "Gemini" : "Groq";
+  const custom = o.provider === "openai_compatible";
+  if (custom && !o.baseUrl) throw new Error("Custom LLM provider has no base URL");
+  const name = gemini ? "Gemini" : custom ? (o.label ?? "Custom LLM") : "Groq";
   const url = gemini
     ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(o.model)}:generateContent`
-    : "https://api.groq.com/openai/v1/chat/completions";
+    : custom
+      ? `${o.baseUrl}/chat/completions`
+      : "https://api.groq.com/openai/v1/chat/completions";
   const headers: Record<string, string> = gemini
     ? { "Content-Type": "application/json", "x-goog-api-key": o.apiKey }
     : { "Content-Type": "application/json", Authorization: `Bearer ${o.apiKey}` };
@@ -105,13 +123,20 @@ export async function generateJson(
           ],
           temperature: o.temperature,
           max_tokens: maxTokens,
-          response_format: { type: "json_object" },
+          ...(custom ? {} : { response_format: { type: "json_object" } }),
         },
   );
 
   const data = await withRetry(
     async () => {
-      const res = await fetchImpl(url, { method: "POST", headers, body, signal: AbortSignal.timeout(o.timeoutMs ?? 120_000), cache: "no-store" });
+      const res = await fetchImpl(url, {
+        method: "POST",
+        headers,
+        body,
+        signal: AbortSignal.timeout(o.timeoutMs ?? 120_000),
+        cache: "no-store",
+        redirect: custom ? "manual" : "follow",
+      });
       if (!res.ok) throw new HttpError(res.status, `${name} generation failed (HTTP ${res.status})`, parseRetryAfter(res.headers.get("retry-after")));
       return (await res.json()) as {
         candidates?: { content?: { parts?: { text?: unknown }[] } }[];
@@ -127,7 +152,7 @@ export async function generateJson(
       ? (data.choices[0].message.content as string)
       : "";
   if (!text.trim()) throw new Error("The model returned an empty answer");
-  return text;
+  return custom ? extractJsonObject(text) : text;
 }
 
 export async function transcribeAudio(

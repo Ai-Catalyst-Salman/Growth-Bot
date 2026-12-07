@@ -5,14 +5,18 @@ import { z } from "zod";
 import { assertAdmin } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { decryptJson, encryptJson, maskSecret } from "@/lib/crypto";
-import { getIntegrationCiphertext, integrationAad, invalidateConfigCache } from "@/lib/config";
+import { getIntegrationCiphertext, getSettings, integrationAad, invalidateConfigCache, listIntegrationsPublic } from "@/lib/config";
 import { runConnectionTest, type TestResult } from "@/lib/integrations/testers";
+import { createRateLimiter } from "@/lib/rate-limit";
 import {
   CUSTOM_PROVIDER_TYPES,
   PROVIDERS,
+  customLlmId,
   settingsSchemas,
+  toCustomLlmProvider,
   validateProviderConfig,
   type ActionResult,
+  type LlmSettings,
   type ProviderType,
   type SettingsGroup,
 } from "@/lib/settings-schema";
@@ -38,6 +42,17 @@ export async function saveSettings(group: SettingsGroup, values: unknown): Promi
     const parsed = settingsSchemas[group].safeParse(values);
     if (!parsed.success) {
       return { ok: false, error: parsed.error.issues.map((i) => `${i.path.join(".") || group}: ${i.message}`).join("; ") };
+    }
+    if (group === "llm") {
+      const llm = parsed.data as LlmSettings;
+      const all = await listIntegrationsPublic();
+      for (const p of [llm.provider, llm.fallback_provider]) {
+        const cid = customLlmId(p);
+        if (!cid) continue;
+        const row = all.find((i) => i.id === cid && i.provider === "openai_compatible");
+        if (!row) return { ok: false, error: "Selected custom LLM provider no longer exists" };
+        if (!row.enabled) return { ok: false, error: `Enable "${row.name}" before using it` };
+      }
     }
     const { error } = await createAdminClient()
       .from("system_settings")
@@ -170,6 +185,10 @@ export async function deleteIntegration(id: string): Promise<ActionResult> {
   try {
     await assertAdmin();
     if (!z.uuid().safeParse(id).success) return { ok: false, error: "Invalid id" };
+    const llm = await getSettings("llm");
+    if ([llm.provider, llm.fallback_provider].includes(toCustomLlmProvider(id.toLowerCase()))) {
+      return { ok: false, error: "This provider is selected in AI models — pick another chat/fallback provider first" };
+    }
     const { data, error } = await createAdminClient()
       .from("external_integrations")
       .delete()
@@ -185,10 +204,14 @@ export async function deleteIntegration(id: string): Promise<ActionResult> {
   }
 }
 
-export async function testIntegration(id: string): Promise<ActionResult<TestResult>> {
+const testLimiter = createRateLimiter(10, 60_000);
+
+export async function testIntegration(id: string, model?: string): Promise<ActionResult<TestResult>> {
   try {
-    await assertAdmin();
+    const admin = await assertAdmin();
     if (!z.uuid().safeParse(id).success) return { ok: false, error: "Invalid id" };
+    if (model !== undefined && !z.string().max(120).safeParse(model).success) return { ok: false, error: "Invalid model" };
+    if (!testLimiter.take(admin.id)) return { ok: false, error: "Too many tests — wait a minute and try again" };
     const db = createAdminClient();
     const { data: row, error } = await db
       .from("external_integrations")
@@ -205,6 +228,7 @@ export async function testIntegration(id: string): Promise<ActionResult<TestResu
       provider: row.provider as ProviderType,
       config: (row.config ?? {}) as Record<string, string>,
       secrets,
+      model: model || undefined,
     });
 
     await db
