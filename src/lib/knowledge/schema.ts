@@ -38,7 +38,7 @@ export const pasteSchema = z.object({
 });
 
 export const uploadMetaSchema = z.object({
-  kind: z.enum(["text_file", "voice_note"]),
+  kind: z.enum(["text_file"]), // voice notes: /transcribe → reviewed transcript saved as text_file
   title: z.string().trim().max(LIMITS.title).optional(),
   source_tag: z.enum(SOURCE_TAGS),
 });

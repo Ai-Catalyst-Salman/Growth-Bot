@@ -160,7 +160,7 @@ test("embedBatch error carries status but never the response body", async () => 
 
 // ---------------------------------------------------------------------------- transcribeAudio
 
-test("transcribeAudio posts model whisper-large-v3-turbo and returns text/duration/language", async () => {
+test("transcribeAudio posts model whisper-large-v3 and returns text/duration/language/model", async () => {
   const f = fakeFetch(() => json({ text: " Namaste, venue Friday tak confirm karo. ", duration: 12.4, language: "hindi" }));
   const out = await transcribeAudio(new Uint8Array([1, 2, 3]), {
     apiKey: "gsk_KEY",
@@ -169,12 +169,12 @@ test("transcribeAudio posts model whisper-large-v3-turbo and returns text/durati
     fetchImpl: f.impl,
     sleep: noSleep,
   });
-  assert.deepEqual(out, { text: "Namaste, venue Friday tak confirm karo.", durationS: 12.4, language: "hindi" });
+  assert.deepEqual(out, { text: "Namaste, venue Friday tak confirm karo.", durationS: 12.4, language: "hindi", model: "whisper-large-v3" });
   const call = f.calls[0];
   assert.equal(call.url, "https://api.groq.com/openai/v1/audio/transcriptions");
   assert.equal(new Headers(call.init.headers).get("authorization"), "Bearer gsk_KEY");
   const form = call.init.body as FormData;
-  assert.equal(form.get("model"), "whisper-large-v3-turbo");
+  assert.equal(form.get("model"), "whisper-large-v3");
   assert.equal(form.get("response_format"), "verbose_json");
   assert.equal(form.get("temperature"), "0");
   const file = form.get("file") as File;

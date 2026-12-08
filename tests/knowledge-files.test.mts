@@ -21,8 +21,9 @@ test("pasteSchema trims title and rejects unknown tags / oversize text", () => {
   assert.equal(pasteSchema.safeParse({ title: "", source_tag: "sop", text: "x" }).success, false);
 });
 
-test("uploadMetaSchema accepts optional title", () => {
-  assert.equal(uploadMetaSchema.safeParse({ kind: "voice_note", source_tag: "meeting" }).success, true);
+test("uploadMetaSchema accepts optional title; audio uploads are never accepted for storage", () => {
+  assert.equal(uploadMetaSchema.safeParse({ kind: "text_file", source_tag: "meeting" }).success, true);
+  assert.equal(uploadMetaSchema.safeParse({ kind: "voice_note", source_tag: "meeting" }).success, false);
   assert.equal(uploadMetaSchema.safeParse({ kind: "pdf", source_tag: "meeting" }).success, false);
 });
 

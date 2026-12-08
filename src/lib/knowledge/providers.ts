@@ -9,7 +9,32 @@ import { HttpError, parseRetryAfter, withRetry } from "./retry.ts";
 
 export const EMBEDDING_DIMS = 768;
 export const EMBED_BATCH_SIZE = 100;
-export const TRANSCRIPTION_MODEL = "whisper-large-v3-turbo";
+export const TRANSCRIPTION_MODEL = "whisper-large-v3";
+export const GEMINI_TRANSCRIPTION_MODEL = "gemini-3.8-flash";
+/**
+ * Tried in order. A 503 (overloaded) / 429 (quota is per model) / timeout on the
+ * first moves on to the next Gemini model before falling back to Whisper.
+ */
+export const GEMINI_TRANSCRIPTION_MODELS = [GEMINI_TRANSCRIPTION_MODEL, "gemini-3.5-flash-lite"] as const;
+/** Gemini inline requests are capped at 20 MB total; base64 adds ~33%, so larger audio goes to Whisper. */
+export const GEMINI_INLINE_AUDIO_MAX_BYTES = 14 * 1024 * 1024;
+/** Total time the Gemini tier may use, leaving room for Whisper inside the route's 300 s. */
+export const GEMINI_TIER_BUDGET_MS = 180_000;
+
+export const GEMINI_TRANSCRIBE_PROMPT =
+  "Transcribe this audio verbatim in the exact language(s) spoken (Hinglish, Hindi, Gujarati, or English). " +
+  "Write Hindi/Hinglish and Gujarati in clean natural Roman script exactly as spoken—do NOT translate Hindi or Gujarati sentences into English, " +
+  "and do NOT summarize or alter names/terms. " +
+  "Use only Roman (Latin) letters: never write Devanagari or Gujarati script (write “aap kaise ho”, not “आप कैसे हो”; “kem cho”, not “કેમ છો”). " +
+  "Keep English words in English exactly as spoken. " +
+  "Output only the transcript text: no title, labels, timestamps, notes or commentary.";
+
+/** Whisper conditioning prompt: keeps Hinglish/Hindi as spoken instead of drifting into English. */
+export const WHISPER_HINGLISH_PROMPT =
+  "Yeh ek Indian business aur team conversation hai jo natural Hinglish, Hindi, Gujarati aur English mix me boli gayi hai. " +
+  "Jo words aur sentences jaise bole gaye hain bilkul wahi verbatim likho, English me translate mat karo.";
+
+export type Transcript = { text: string; durationS: number | null; language: string | null; model: string };
 
 type Common = { fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; timeoutMs?: number; attempts?: number };
 
@@ -155,14 +180,94 @@ export async function generateJson(
   return custom ? extractJsonObject(text) : text;
 }
 
+async function googleErrorStatus(res: Response): Promise<string | null> {
+  try {
+    const body = (await res.json()) as { error?: { status?: unknown } };
+    const s = body.error?.status;
+    return typeof s === "string" && /^[A-Z_]{3,40}$/.test(s) ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Our audio MIME types → the names Gemini lists for inline audio. */
+const GEMINI_AUDIO_MIME: Record<string, string> = { "audio/mpeg": "audio/mp3", "audio/mp4": "audio/m4a" };
+
+/**
+ * Primary transcriber: Gemini native audio understanding, inline base64 audio
+ * + a strict verbatim instruction (Hinglish/Hindi/Gujarati in Roman script,
+ * never translated). Audio over GEMINI_INLINE_AUDIO_MAX_BYTES is not accepted.
+ */
+export async function transcribeAudioGemini(
+  bytes: Uint8Array,
+  o: Common & { apiKey: string; mime: string; model?: string; signal?: AbortSignal },
+): Promise<Transcript> {
+  if (bytes.length > GEMINI_INLINE_AUDIO_MAX_BYTES) throw new Error("Audio is too large for inline Gemini transcription");
+  const fetchImpl = o.fetchImpl ?? fetch;
+  const model = o.model ?? GEMINI_TRANSCRIPTION_MODEL;
+  const body = JSON.stringify({
+    contents: [
+      {
+        role: "user",
+        parts: [
+          { text: GEMINI_TRANSCRIBE_PROMPT },
+          { inlineData: { mimeType: GEMINI_AUDIO_MIME[o.mime] ?? o.mime, data: Buffer.from(bytes).toString("base64") } },
+        ],
+      },
+    ],
+    generationConfig: { temperature: 0, maxOutputTokens: 65_536 },
+  });
+
+  const data = await withRetry(
+    async () => {
+      const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": o.apiKey },
+        body,
+        signal: o.signal ? AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs ?? 150_000)]) : AbortSignal.timeout(o.timeoutMs ?? 150_000),
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        // Only Google's fixed status enum (e.g. UNAVAILABLE, RESOURCE_EXHAUSTED) is kept — never the body text.
+        const reason = await googleErrorStatus(res);
+        const retryAfter = parseRetryAfter(res.headers.get("retry-after"));
+        throw new HttpError(
+          res.status,
+          `Gemini transcription failed (HTTP ${res.status}${reason ? ` ${reason}` : ""}, ${model})`,
+          retryAfter === undefined ? undefined : Math.min(retryAfter, 5_000),
+        );
+      }
+      return (await res.json()) as { candidates?: { finishReason?: string; content?: { parts?: { text?: unknown; thought?: unknown }[] } }[] };
+    },
+    { sleep: o.sleep, attempts: o.attempts ?? 2 },
+  );
+
+  const cand = data.candidates?.[0];
+  if (cand?.finishReason === "MAX_TOKENS") throw new Error("Gemini transcript was cut off");
+  const text = (cand?.content?.parts ?? [])
+    .filter((p) => p.thought !== true)
+    .map((p) => (typeof p.text === "string" ? p.text : ""))
+    .join("")
+    .trim();
+  if (!text) throw new Error("No speech detected in the audio");
+  return { text, durationS: null, language: null, model };
+}
+
+/**
+ * Fallback transcriber: Groq Whisper, verbatim in whatever language(s) were spoken.
+ * Always /audio/transcriptions — never /audio/translations — with no `language`
+ * field (auto-detect) and a Hinglish conditioning `prompt` so mixed speech is
+ * not drifted into English. Guarded by tests/knowledge-transcribe.test.mts.
+ */
 export async function transcribeAudio(
   bytes: Uint8Array,
   o: Common & { apiKey: string; filename: string; mime: string },
-): Promise<{ text: string; durationS: number | null; language: string | null }> {
+): Promise<Transcript> {
   const fetchImpl = o.fetchImpl ?? fetch;
   const form = new FormData();
   form.append("file", new File([new Uint8Array(bytes)], o.filename, { type: o.mime }));
   form.append("model", TRANSCRIPTION_MODEL);
+  form.append("prompt", WHISPER_HINGLISH_PROMPT);
   form.append("response_format", "verbose_json");
   form.append("temperature", "0");
 
@@ -189,5 +294,45 @@ export async function transcribeAudio(
     text,
     durationS: typeof data.duration === "number" ? data.duration : null,
     language: typeof data.language === "string" ? data.language : null,
+    model: TRANSCRIPTION_MODEL,
   };
+}
+
+/**
+ * Two-tier transcription: Gemini (when enabled and the audio fits inline) →
+ * Groq Whisper fallback (when enabled). A null key means the integration is off.
+ */
+export async function transcribeVerbatim(
+  bytes: Uint8Array,
+  o: Common & {
+    filename: string;
+    mime: string;
+    geminiKey: string | null;
+    groqKey: string | null;
+    /** Called for every Gemini model that fails, with what is tried next. */
+    onFallback?: (err: unknown, failed: string, next: string) => void;
+    geminiBudgetMs?: number;
+  },
+): Promise<Transcript> {
+  const { geminiKey, groqKey, onFallback, geminiBudgetMs, ...common } = o;
+  if (geminiKey && bytes.length <= GEMINI_INLINE_AUDIO_MAX_BYTES) {
+    const deadline = AbortSignal.timeout(geminiBudgetMs ?? GEMINI_TIER_BUDGET_MS);
+    for (const [i, model] of GEMINI_TRANSCRIPTION_MODELS.entries()) {
+      const next = GEMINI_TRANSCRIPTION_MODELS[i + 1] ?? (groqKey ? TRANSCRIPTION_MODEL : null);
+      try {
+        if (deadline.aborted) throw new Error("Gemini time budget used up");
+        return await transcribeAudioGemini(bytes, { ...common, apiKey: geminiKey, model, signal: deadline });
+      } catch (err) {
+        // A rejected key is the same for every Gemini model — skip straight to Whisper.
+        const keyRejected = err instanceof HttpError && (err.status === 401 || err.status === 403);
+        const then = keyRejected ? (groqKey ? TRANSCRIPTION_MODEL : null) : next;
+        if (!then) throw err;
+        onFallback?.(err, model, then);
+        if (keyRejected) break;
+      }
+    }
+  }
+  if (groqKey) return transcribeAudio(bytes, { ...common, apiKey: groqKey });
+  if (geminiKey) throw new Error("Voice notes over 14 MB need Groq — turn it on in Settings & Integrations");
+  throw new Error('Integration "gemini" is disabled');
 }

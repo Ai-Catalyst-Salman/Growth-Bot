@@ -1,6 +1,8 @@
 import "server-only";
-import { sanitizeFilename, sha256Hex, storagePathFor } from "./files.ts";
-import { TRANSCRIPTION_MODEL } from "./providers.ts";
+import { scrubSecrets } from "../secrets.ts";
+import { sanitizeFilename, sha256Hex, storagePathFor, validateAudioFile } from "./files.ts";
+import type { Transcript } from "./providers.ts";
+import { hasIndicScript, romanizeTranscript } from "./romanize.ts";
 import { HttpError } from "./retry.ts";
 import { LIMITS, STALE_PROCESSING_MS, type KnowledgeSource, type KnowledgeStatus, type SourceTag, type SourceType } from "./schema.ts";
 import { chunkText, estimateTokens, normalizeText } from "./text.ts";
@@ -84,7 +86,10 @@ export type KnowledgeDeps = {
   deleteSourceRow(id: string): Promise<boolean>;
   replaceChunks(id: string, model: string, chunks: ChunkRow[]): Promise<number>;
   embed(texts: string[], title: string): Promise<{ vectors: number[][]; model: string }>;
-  transcribe(bytes: Uint8Array, filename: string, mime: string): Promise<{ text: string; durationS: number | null; language: string | null }>;
+  /** Gemini verbatim → Groq Whisper fallback (see providers.transcribeVerbatim). */
+  transcribe(bytes: Uint8Array, filename: string, mime: string): Promise<Transcript>;
+  /** One JSON-mode call to the configured chat LLM (with its fallback). */
+  generateText(prompt: { system: string; user: string }): Promise<string>;
   list(): Promise<KnowledgeSource[]>;
 };
 
@@ -189,6 +194,50 @@ export async function createSource(deps: KnowledgeDeps, input: CreateInput, user
   return { id, reused: false };
 }
 
+/**
+ * Voice note → transcript for the admin to review and edit. Stateless: the audio
+ * lives only in memory for this call — nothing is written to the DB or storage.
+ * The edited transcript is later saved as a normal .txt source.
+ */
+export async function transcribeForReview(
+  deps: Pick<KnowledgeDeps, "transcribe" | "generateText">,
+  filename: string,
+  bytes: Uint8Array,
+): Promise<Transcript & { romanized: boolean }> {
+  const v = validateAudioFile(filename, bytes);
+  if (!v.ok) throw new UserError(v.error);
+  let t: Awaited<ReturnType<KnowledgeDeps["transcribe"]>>;
+  try {
+    t = await deps.transcribe(bytes, `audio.${v.ext}`, v.mime);
+  } catch (err) {
+    if (!(err instanceof UserError)) {
+      console.error("[knowledge] transcription failed", scrubSecrets(err instanceof Error ? `${err.name}: ${err.message}` : String(err)).slice(0, 500));
+    }
+    const msg = friendlyError(err);
+    throw new UserError(msg.startsWith("Processing failed") ? "Transcription failed — retry, or check the server log" : msg);
+  }
+  let text = normalizeText(t.text);
+  if (!text) throw new UserError("No speech detected in the audio");
+
+  // Output must be Roman Hinglish: transliterate any Devanagari/Gujarati script (never translate).
+  let romanized = false;
+  if (hasIndicScript(text)) {
+    const r = await romanizeTranscript(text, (p) => deps.generateText(p));
+    if (r.failed) {
+      const e = r.errors[0];
+      console.warn(
+        `[knowledge] Roman Hinglish conversion incomplete (${r.failed} piece(s) kept as-is):`,
+        scrubSecrets(e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, 300),
+      );
+    }
+    text = normalizeText(r.text);
+    romanized = r.converted > 0;
+  }
+
+  if (text.length > LIMITS.textChars) throw new UserError("The transcript is longer than 200,000 characters — split the audio into shorter notes");
+  return { text, durationS: t.durationS, language: t.language, model: t.model, romanized };
+}
+
 export async function processSource(deps: KnowledgeDeps, id: string): Promise<void> {
   try {
     const row = await deps.getSource(id);
@@ -203,7 +252,7 @@ export async function processSource(deps: KnowledgeDeps, id: string): Promise<vo
       const bytes = await deps.downloadObject(row.storage_path);
       const t = await deps.transcribe(bytes, row.original_filename ?? "audio", row.mime_type ?? "application/octet-stream");
       text = normalizeText(t.text);
-      metadata = { ...metadata, duration_s: t.durationS, language: t.language, transcription_model: TRANSCRIPTION_MODEL };
+      metadata = { ...metadata, duration_s: t.durationS, language: t.language, transcription_model: t.model };
       // Save the transcript right away so a later retry never re-transcribes.
       await deps.updateSource(id, { content_text: text, metadata });
     }
@@ -281,6 +330,9 @@ export async function getSourcePreview(deps: KnowledgeDeps, id: string): Promise
 /** Messages we construct ourselves (no provider text inside) — safe to show. */
 const SAFE_MESSAGES = new Set([
   "No speech detected in the audio",
+  "Voice notes over 14 MB need Groq — turn it on in Settings & Integrations",
+  "Gemini transcript was cut off",
+  "Gemini time budget used up",
   "Embedding service returned an unexpected shape",
   "The model returned an empty answer",
 ]);

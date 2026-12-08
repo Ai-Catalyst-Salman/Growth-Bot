@@ -1,8 +1,10 @@
 import "server-only";
-import { getSecret, getSettings } from "@/lib/config";
+import { getSecret, getSettings, resolveLlmTarget } from "@/lib/config";
+import { generateWithFallback } from "../llm/core.ts";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { DuplicateError, type DuplicateRow, type KnowledgeDeps, type SourceRow } from "./pipeline.ts";
-import { embedBatch, transcribeAudio } from "./providers.ts";
+import { scrubSecrets } from "../secrets.ts";
+import { embedBatch, transcribeVerbatim } from "./providers.ts";
 import type { KnowledgeSource } from "./schema.ts";
 
 /**
@@ -96,8 +98,26 @@ export function createKnowledgeDeps(): KnowledgeDeps {
     },
 
     async transcribe(bytes, filename, mime) {
-      const apiKey = await getSecret("groq", "api_key");
-      return transcribeAudio(bytes, { apiKey, filename, mime });
+      // A missing/disabled integration just means that tier is skipped.
+      const optionalKey = (slug: "gemini" | "groq") => getSecret(slug, "api_key").catch(() => null);
+      const [geminiKey, groqKey] = await Promise.all([optionalKey("gemini"), optionalKey("groq")]);
+      return transcribeVerbatim(bytes, {
+        filename,
+        mime,
+        geminiKey,
+        groqKey,
+        onFallback: (err, failed, next) =>
+          console.warn(
+            `[knowledge] Transcription with ${failed} failed — trying ${next}. Reason:`,
+            scrubSecrets(err instanceof Error ? `${err.name}: ${err.message}` : String(err)).slice(0, 300),
+          ),
+      });
+    },
+
+    async generateText(prompt) {
+      const llm = await getSettings("llm");
+      const { text } = await generateWithFallback(prompt, llm, { resolve: resolveLlmTarget, temperature: 0, timeoutMs: 60_000, attempts: 2 });
+      return text;
     },
 
     async list() {

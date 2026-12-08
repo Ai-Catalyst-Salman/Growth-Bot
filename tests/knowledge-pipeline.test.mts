@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
-const { createSource, processSource, deleteSource, getSourcePreview, friendlyError, UserError, DuplicateError } = await import(
+const { createSource, processSource, deleteSource, getSourcePreview, friendlyError, transcribeForReview, UserError, DuplicateError } = await import(
   "../src/lib/knowledge/pipeline.ts"
 );
 const { HttpError } = await import("../src/lib/knowledge/retry.ts");
@@ -76,7 +76,7 @@ function fakeDeps(over: Record<string, unknown> = {}) {
     },
     async transcribe() {
       calls.transcribe++;
-      return { text: "Venue booking Friday tak confirm karni hai. Advance 30 percent.", durationS: 8.5, language: "hindi" };
+      return { text: "Venue booking Friday tak confirm karni hai. Advance 30 percent.", durationS: 8.5, language: "hindi", model: "gemini-3.8-flash" };
     },
     async list() {
       return [];
@@ -186,7 +186,7 @@ test("voice note: transcribes, stores transcript + duration, then indexes", asyn
   assert.equal(row.status, "indexed");
   assert.match(row.content_text as string, /Venue booking/);
   assert.ok(row.content_hash);
-  assert.deepEqual(row.metadata, { duration_s: 8.5, language: "hindi", transcription_model: "whisper-large-v3-turbo" });
+  assert.deepEqual(row.metadata, { duration_s: 8.5, language: "hindi", transcription_model: "gemini-3.8-flash" });
   assert.equal(f.calls.transcribe, 1);
 });
 
@@ -339,6 +339,80 @@ test("getSourcePreview returns the first 400 chars", async () => {
   const { id } = await createSource(f.deps, { kind: "manual", title: "A", sourceTag: "sop", text: longText }, USER);
   const p = await getSourcePreview(f.deps, id);
   assert.equal(p, longText.slice(0, 400));
+});
+
+test("transcribeForReview: returns the transcript, stores nothing (no row, no audio object)", async () => {
+  const seen: { name: string; mime: string }[] = [];
+  const f = fakeDeps({
+    async transcribe(_b: Uint8Array, name: string, mime: string) {
+      seen.push({ name, mime });
+      return { text: "  Sharma  wedding\r\n\r\n\r\nvenue Friday  ", durationS: 4, language: "hindi", model: "m" };
+    },
+  });
+  const t = await transcribeForReview(f.deps, "../Client call.wav", wav);
+  assert.deepEqual(t, { text: "Sharma wedding\n\nvenue Friday", durationS: 4, language: "hindi", model: "m", romanized: false });
+  assert.deepEqual(seen, [{ name: "audio.wav", mime: "audio/wav" }]);
+  assert.equal(f.rows.size, 0);
+  assert.equal(f.objects.size, 0);
+});
+
+test("transcribeForReview: invalid audio is rejected before calling the provider", async () => {
+  const f = fakeDeps();
+  await assert.rejects(transcribeForReview(f.deps, "notes.txt", wav), (e: Error) => e instanceof UserError && /Voice notes must be/.test(e.message));
+  await assert.rejects(transcribeForReview(f.deps, "fake.mp3", new TextEncoder().encode("hello")), /don't match a \.mp3/);
+  await assert.rejects(transcribeForReview(f.deps, "empty.wav", new Uint8Array()), /empty/);
+  assert.equal(f.calls.transcribe, 0);
+});
+
+test("transcribeForReview: silence and provider errors give safe messages (no secrets)", async () => {
+  const silent = fakeDeps({ transcribe: async () => ({ text: " \n ", durationS: 1, language: null }) });
+  await assert.rejects(transcribeForReview(silent.deps, "a.wav", wav), /No speech detected/);
+
+  const badKey = fakeDeps({
+    async transcribe() {
+      throw new HttpError(401, "Groq transcription failed (HTTP 401)");
+    },
+  });
+  await assert.rejects(transcribeForReview(badKey.deps, "a.wav", wav), (e: Error) => e instanceof UserError && /Groq rejected the API key/.test(e.message));
+
+  const leaky = fakeDeps({
+    async transcribe() {
+      throw new Error("fetch failed: Authorization Bearer gsk_SECRETSECRETSECRET");
+    },
+  });
+  const origError = console.error;
+  const logged: string[] = [];
+  console.error = (...a: unknown[]) => void logged.push(a.join(" "));
+  try {
+    await assert.rejects(transcribeForReview(leaky.deps, "a.wav", wav), (e: Error) => {
+      assert.ok(e instanceof UserError);
+      assert.equal(e.message, "Transcription failed — retry, or check the server log");
+      return true;
+    });
+  } finally {
+    console.error = origError;
+  }
+  assert.ok(logged.length > 0);
+  assert.ok(logged.every((l) => !l.includes("gsk_SECRETSECRETSECRET")), "secret must be redacted from logs");
+});
+
+test("edited transcript saved as .txt → text_file source, indexed, no audio kept", async () => {
+  const f = fakeDeps();
+  const { text } = await transcribeForReview(f.deps, "call.wav", wav);
+  const edited = text.replace("Venue booking", "Venue booking (Leela Palace)");
+  const bytes = new TextEncoder().encode(edited);
+  const { id } = await createSource(f.deps, { kind: "text_file", title: "Client call", sourceTag: "sop", filename: "Client call.txt", text: edited, bytes }, USER);
+  await processSource(f.deps, id);
+  const row = f.rows.get(id)!;
+  assert.equal(row.source_type, "text_file");
+  assert.equal(row.status, "indexed");
+  assert.equal(row.content_text, edited);
+  assert.equal(row.size_bytes, bytes.length);
+  assert.equal(row.mime_type, "text/plain");
+  assert.match(row.storage_path as string, /^text_file\/.*\.txt$/);
+  assert.deepEqual([...f.objects.keys()], [row.storage_path]);
+  assert.ok(f.chunks().every((c) => c.metadata.source_type === "text_file" && c.embedding.length === 768));
+  assert.equal(f.calls.transcribe, 1, "indexing the saved text never re-transcribes");
 });
 
 test("friendlyError never leaks raw provider text", () => {
