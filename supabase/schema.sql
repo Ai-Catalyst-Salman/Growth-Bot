@@ -642,6 +642,41 @@ create index if not exists idx_slack_logs_status on public.slack_logs (status, c
 alter table public.knowledge_rules add column if not exists slack_log_id uuid references public.slack_logs (id) on delete set null;
 
 -- -----------------------------------------------------------------------------
+-- Overview usage (optional helper): database size, per-table footprint and
+-- storage totals per bucket in one call. Read-only; service_role only. Without
+-- it the Overview still shows row counts and scans storage via the Storage API.
+-- -----------------------------------------------------------------------------
+create or replace function public.admin_usage_stats()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'db_bytes', pg_catalog.pg_database_size(pg_catalog.current_database()),
+    'tables', (
+      select coalesce(jsonb_object_agg(c.relname, pg_catalog.pg_total_relation_size(c.oid)), '{}'::jsonb)
+      from pg_catalog.pg_class c
+      join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public' and c.relkind = 'r'
+        and c.relname in ('raw_inputs', 'document_chunks', 'knowledge_rules', 'slack_logs')
+    ),
+    'buckets', (
+      select coalesce(jsonb_agg(jsonb_build_object('bucket', b.id, 'objects', coalesce(o.n, 0), 'bytes', coalesce(o.bytes, 0))), '[]'::jsonb)
+      from storage.buckets b
+      left join (
+        select bucket_id, count(*) as n, sum(coalesce((metadata ->> 'size')::bigint, 0)) as bytes
+        from storage.objects
+        group by bucket_id
+      ) o on o.bucket_id = b.id
+    )
+  );
+$$;
+revoke all on function public.admin_usage_stats() from public, anon, authenticated;
+grant execute on function public.admin_usage_stats() to service_role;
+
+-- -----------------------------------------------------------------------------
 -- Server (service_role) access. Newer Supabase projects don't auto-grant table
 -- privileges, so grant explicitly. service_role bypasses RLS and is only ever
 -- used server-side (SUPABASE_SERVICE_ROLE_KEY / secret key).

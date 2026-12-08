@@ -8,6 +8,7 @@ import { decryptJson, encryptJson, maskSecret } from "@/lib/crypto";
 import { getIntegrationCiphertext, getSettings, integrationAad, invalidateConfigCache, listIntegrationsPublic } from "@/lib/config";
 import { runConnectionTest, type TestResult } from "@/lib/integrations/testers";
 import { createRateLimiter } from "@/lib/rate-limit";
+import { safeDbMessage, safeErrorMessage } from "@/lib/safe-error";
 import {
   CUSTOM_PROVIDER_TYPES,
   PROVIDERS,
@@ -21,10 +22,9 @@ import {
   type SettingsGroup,
 } from "@/lib/settings-schema";
 
-function fail(err: unknown): { ok: false; error: string } {
-  const msg = err instanceof Error ? err.message : "Something went wrong";
-  return { ok: false, error: msg };
-}
+/** Thrown errors / DB errors → browser-safe messages (internals only in the server log). */
+const fail = (err: unknown): { ok: false; error: string } => ({ ok: false, error: safeErrorMessage(err, "settings") });
+const dbFail = (error: { message: string; code?: string }): { ok: false; error: string } => ({ ok: false, error: safeDbMessage(error, "settings") });
 
 function done() {
   invalidateConfigCache();
@@ -57,7 +57,7 @@ export async function saveSettings(group: SettingsGroup, values: unknown): Promi
     const { error } = await createAdminClient()
       .from("system_settings")
       .upsert({ key: group, value: parsed.data, updated_by: admin.id }, { onConflict: "key" });
-    if (error) return { ok: false, error: error.message };
+    if (error) return dbFail(error);
     done();
     return { ok: true, message: "Saved — live on the next request" };
   } catch (err) {
@@ -93,7 +93,7 @@ export async function createIntegration(input: unknown): Promise<ActionResult<{ 
       })
       .select("id")
       .single();
-    if (error) return { ok: false, error: error.message };
+    if (error) return dbFail(error);
     done();
     return { ok: true, message: "Integration added", data: { id: data.id as string } };
   } catch (err) {
@@ -123,7 +123,7 @@ export async function saveIntegration(input: unknown): Promise<ActionResult> {
       .select("id, provider, is_builtin, config")
       .eq("id", id)
       .maybeSingle();
-    if (readErr) return { ok: false, error: readErr.message };
+    if (readErr) return dbFail(readErr);
     if (!row) return { ok: false, error: "Integration not found" };
 
     const provider = row.provider as ProviderType;
@@ -173,7 +173,7 @@ export async function saveIntegration(input: unknown): Promise<ActionResult> {
     }
 
     const { error } = await db.from("external_integrations").update(update).eq("id", id);
-    if (error) return { ok: false, error: error.message };
+    if (error) return dbFail(error);
     done();
     return { ok: true, message: "Saved — encrypted and live" };
   } catch (err) {
@@ -195,7 +195,7 @@ export async function deleteIntegration(id: string): Promise<ActionResult> {
       .eq("id", id)
       .eq("is_builtin", false)
       .select("id");
-    if (error) return { ok: false, error: error.message };
+    if (error) return dbFail(error);
     if (!data?.length) return { ok: false, error: "Built-in integrations can't be deleted" };
     done();
     return { ok: true, message: "Integration deleted" };
@@ -218,7 +218,7 @@ export async function testIntegration(id: string, model?: string): Promise<Actio
       .select("id, provider, config, secret_ciphertext")
       .eq("id", id)
       .maybeSingle();
-    if (error) return { ok: false, error: error.message };
+    if (error) return dbFail(error);
     if (!row) return { ok: false, error: "Integration not found" };
 
     const secrets = row.secret_ciphertext

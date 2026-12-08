@@ -2,7 +2,10 @@
 export const SECRET_PATTERNS: RegExp[] = [
   /AIza[0-9A-Za-z_-]{10,}/g, // Google API keys
   /gsk_[0-9A-Za-z]{10,}/g, // Groq
-  /xox[abprs]-[0-9A-Za-z-]+/g, // Slack
+  /xox[abeprs]-[0-9A-Za-z-]+/g, // Slack bot/user/refresh tokens (xoxb-, xoxp-, xoxe-…)
+  /xapp-[0-9A-Za-z-]{10,}/g, // Slack app-level tokens
+  /sb_secret_[0-9A-Za-z_-]{10,}/g, // Supabase secret keys (new format)
+  /\bBearer\s+[0-9A-Za-z._~+/-]{8,}=*/gi, // Authorization: Bearer <token>
   /nvapi-[0-9A-Za-z_-]{10,}/g, // NVIDIA NIM
   /\bsk-[0-9A-Za-z_-]{16,}/g, // OpenAI-style keys (OpenRouter sk-or-…, Together, etc.)
   /eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]+\.[0-9A-Za-z_-]+/g, // JWTs

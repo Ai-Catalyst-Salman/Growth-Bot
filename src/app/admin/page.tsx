@@ -4,12 +4,15 @@ import { requireAdminOrOutage } from "@/lib/auth";
 import { isOutageError } from "@/lib/auth-errors";
 import { redactSecrets } from "@/lib/api-core";
 import { getOverview, type OverviewData } from "@/lib/overview";
+import { getUsage } from "@/lib/usage";
+import type { Usage } from "@/lib/usage-core";
 import { buttonStyles } from "@/components/ui";
 import { ActivityFeed } from "./overview/activity-feed";
 import { KpiCards } from "./overview/kpi-cards";
 import { IntegrationsCard, RuntimeCard } from "./overview/ops-cards";
 import { OutageCard } from "./overview/outage-card";
 import { StageStrip } from "./overview/stage-strip";
+import { UsageCard } from "./overview/usage-card";
 
 export default function CommandCenter() {
   return (
@@ -46,8 +49,10 @@ async function CommandCenterContent() {
   if (admin === "unavailable") return <OutageCard />;
 
   let o: OverviewData;
+  let usage: Usage;
   try {
-    o = await getOverview();
+    // getUsage never throws — its failures become "unavailable" inside the card.
+    [o, usage] = await Promise.all([getOverview(), getUsage()]);
   } catch (err) {
     // Only a real outage gets the outage card; setup errors / bugs go to error.tsx with their cause.
     if (!isOutageError(err)) throw err;
@@ -62,6 +67,7 @@ async function CommandCenterContent() {
         <IntegrationsCard integrations={o.integrations} />
         <RuntimeCard runtime={o.runtime} slack={o.slack} />
       </div>
+      <UsageCard usage={usage} />
       <ActivityFeed recent={o.recent} now={o.asOf} />
     </div>
   );

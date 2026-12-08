@@ -24,16 +24,24 @@ for (const [net, prefix] of [
   blocked.addSubnet(net, prefix, "ipv4");
 }
 for (const [net, prefix] of [
-  ["::", 128],
-  ["::1", 128],
+  // IPv4-mapped (::ffff:a.b.c.d) needs no rule: BlockList checks it against the IPv4 rules above.
+  // (Adding ::ffff:0:0/96 here would block every IPv4 address.)
+  ["::", 96], // unspecified, loopback and IPv4-compatible (::a.b.c.d)
+  ["64:ff9b::", 96], // NAT64 — embeds an IPv4 address
+  ["64:ff9b:1::", 48], // local-use NAT64
+  ["100::", 64], // discard-only
+  ["2001::", 32], // Teredo — embeds an IPv4 address
+  ["2001:db8::", 32], // documentation
+  ["2002::", 16], // 6to4 — embeds an IPv4 address
   ["fc00::", 7],
   ["fe80::", 10],
+  ["fec0::", 10], // deprecated site-local
   ["ff00::", 8],
 ] as const) {
   blocked.addSubnet(net, prefix, "ipv6");
 }
 
-function isBlockedAddress(address: string): boolean {
+export function isBlockedAddress(address: string): boolean {
   const mapped = address.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
   if (mapped) return blocked.check(mapped[1], "ipv4");
   const family = isIP(address);

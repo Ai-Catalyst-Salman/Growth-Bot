@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { safeNextPath } from "@/lib/safe-redirect";
 import { createClient } from "@/lib/supabase/client";
 import { Button, Card, Field, Input, Notice } from "@/components/ui";
 
@@ -17,8 +18,7 @@ export function LoginForm() {
       : null,
   );
 
-  const next = params.get("next");
-  const safeNext = next && next.startsWith("/admin") ? next : "/admin";
+  const safeNext = safeNextPath(params.get("next"));
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
