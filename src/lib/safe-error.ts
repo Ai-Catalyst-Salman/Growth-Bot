@@ -19,6 +19,12 @@ export function safeErrorMessage(err: unknown, tag: string): string {
   return scrubSecrets(raw).slice(0, 300);
 }
 
+/** Error text already stored in a table (e.g. raw_inputs.error) → safe to display. Pure: no logging. */
+export function safeStoredError(raw: string | null | undefined): string | null {
+  if (!raw?.trim()) return null;
+  return INTERNAL_ERROR.test(raw) ? "Internal error — details are in the server log" : scrubSecrets(raw).slice(0, 300);
+}
+
 /** Supabase/Postgres error object → safe message (details only in the server log). */
 export function safeDbMessage(error: { message: string; code?: string }, tag: string): string {
   if (error.code === "23505") return "That name is already in use";

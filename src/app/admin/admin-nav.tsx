@@ -11,6 +11,7 @@ const items = [
   { href: "/admin/updates", label: "Live updates" },
   { href: "/admin/playground", label: "Test playground" },
   { href: "/admin/logs", label: "Slack logs" },
+  { href: "/admin/platform-logs", label: "Platform logs" },
   { href: "/admin/settings", label: "Settings & Integrations" },
 ] as const;
 
