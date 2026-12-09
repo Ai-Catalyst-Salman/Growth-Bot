@@ -17,12 +17,9 @@ export const metadata: Metadata = {
   description: "Admin console for the Growth Head Brain OS knowledge assistant",
   robots: { index: false, follow: false },
   icons: {
-    icon: [
-      { url: "/favicon.ico", sizes: "16x16 32x32 48x48" },
-      { url: "/icon.png", type: "image/png", sizes: "192x192" },
-    ],
-    shortcut: "/favicon.ico",
-    apple: { url: "/apple-icon.png", sizes: "180x180" },
+    icon: { url: "/images/growth-bot-logo.png?v=3", type: "image/png" },
+    shortcut: "/images/growth-bot-logo.png?v=3",
+    apple: "/images/growth-bot-logo.png?v=3",
   },
 };
 

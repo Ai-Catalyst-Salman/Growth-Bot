@@ -12,13 +12,14 @@ export function LogoMark({ size = "md" }: { size?: "md" | "lg" }) {
   const px = size === "lg" ? 48 : 38;
   return (
     <Image
-      src="/images/growth-bot-avatar.png"
+      src="/images/growth-bot-logo.png"
       alt=""
       width={px}
       height={px}
       priority
+      unoptimized
       className={cn(
-        "shrink-0 bg-white object-cover shadow-[0_0_24px_-6px_rgba(236,72,153,0.6)] ring-1 ring-white/15",
+        "shrink-0 object-cover shadow-[0_0_20px_-4px_rgba(236,72,153,0.55)] ring-1 ring-pink-400/30",
         size === "lg" ? "h-12 w-12 rounded-2xl" : "h-[38px] w-[38px] rounded-xl",
       )}
     />
