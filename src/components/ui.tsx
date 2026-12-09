@@ -1,3 +1,4 @@
+import Image from "next/image";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 
 export function cn(...classes: (string | false | null | undefined)[]) {
@@ -6,26 +7,21 @@ export function cn(...classes: (string | false | null | undefined)[]) {
 
 export const BRAND_NAME = "Growth Head Brain OS";
 
-/** Gradient logo mark: a small node graph, standing in for "knowledge brain". */
+/** Brand avatar: the Growth Bot mascot head. */
 export function LogoMark({ size = "md" }: { size?: "md" | "lg" }) {
-  const box = size === "lg" ? "h-12 w-12 rounded-2xl" : "h-9 w-9 rounded-xl";
-  const icon = size === "lg" ? 24 : 18;
+  const px = size === "lg" ? 48 : 38;
   return (
-    <div
+    <Image
+      src="/images/growth-bot-avatar.png"
+      alt=""
+      width={px}
+      height={px}
+      priority
       className={cn(
-        "bg-brand-gradient relative flex shrink-0 items-center justify-center shadow-[0_0_24px_-4px_rgba(124,58,237,0.65)] ring-1 ring-white/15",
-        box,
+        "shrink-0 bg-white object-cover shadow-[0_0_24px_-6px_rgba(236,72,153,0.6)] ring-1 ring-white/15",
+        size === "lg" ? "h-12 w-12 rounded-2xl" : "h-[38px] w-[38px] rounded-xl",
       )}
-    >
-      <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M6 7l6 5 6-5M6 17l6-5 6 5" stroke="white" strokeOpacity="0.7" strokeWidth="1.5" strokeLinecap="round" />
-        <circle cx="12" cy="12" r="2.6" fill="white" />
-        <circle cx="6" cy="7" r="1.8" fill="white" />
-        <circle cx="18" cy="7" r="1.8" fill="white" />
-        <circle cx="6" cy="17" r="1.8" fill="white" />
-        <circle cx="18" cy="17" r="1.8" fill="white" />
-      </svg>
-    </div>
+    />
   );
 }
 
