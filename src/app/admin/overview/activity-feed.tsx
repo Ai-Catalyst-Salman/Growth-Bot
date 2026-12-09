@@ -2,21 +2,14 @@ import Link from "next/link";
 import { Card, CardHeader, Chip } from "@/components/ui";
 import type { Overview } from "@/lib/overview-core";
 import { StatusPill } from "../knowledge/status-pill";
+import { timeAgo } from "./time-ago";
 
 const TYPE_LABEL = { manual: "Paste", text_file: "Text file", voice_note: "Voice note" } as const;
-
-function timeAgo(iso: string, now: number) {
-  const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
-}
 
 /** Latest knowledge sources. Titles are untrusted user content → rendered as plain React text only. */
 export function ActivityFeed({ recent, now }: { recent: Overview["recent"]; now: number }) {
   return (
-    <Card>
+    <Card className="flex h-full flex-col">
       <CardHeader
         title="Recent knowledge activity"
         right={
@@ -26,7 +19,7 @@ export function ActivityFeed({ recent, now }: { recent: Overview["recent"]; now:
         }
       />
       {recent.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-border-strong bg-white/[0.02] px-4 py-6 text-center text-sm text-muted">
+        <p className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-border-strong bg-white/[0.02] px-4 py-6 text-center text-sm text-muted">
           No knowledge added yet.
         </p>
       ) : (

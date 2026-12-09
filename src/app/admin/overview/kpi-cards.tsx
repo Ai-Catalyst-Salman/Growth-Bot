@@ -13,7 +13,7 @@ const PART_LABELS = { manual: "Pasted text", text_file: "Text files", voice_note
 
 function Tile({ label, children, footer, active }: { label: string; children: React.ReactNode; footer?: React.ReactNode; active?: boolean }) {
   return (
-    <Card active={active} className="flex flex-col gap-3 p-4">
+    <Card active={active} className="flex h-full flex-col gap-3 p-4">
       <p className="text-xs font-medium text-muted">{label}</p>
       <div className="flex-1 space-y-2.5">{children}</div>
       {footer && <div className="border-t border-border pt-2.5 text-xs">{footer}</div>}
@@ -82,7 +82,7 @@ function MemoryTile({ vectors }: { vectors: Overview["vectors"] }) {
   const parts = (["manual", "text_file", "voice_note"] as const).map((k) => ({ k, n: vectors.byType[k] }));
   const sum = parts.reduce((s, p) => s + (p.n ?? 0), 0);
   return (
-    <Tile label="Searchable memory" footer={<Tech>{`${vectors.dims}d vectors · ${vectors.model}`}</Tech>}>
+    <Tile label="Searchable memory" footer={<Tech>{`Search model · ${vectors.model}`}</Tech>}>
       <Value n={vectors.total} unit="memory chunks" />
       {sum > 0 && (
         <div className="flex h-2 gap-0.5 overflow-hidden rounded-full" role="img" aria-label={parts.map((p) => `${PART_LABELS[p.k]} ${p.n ?? 0}`).join(", ")}>

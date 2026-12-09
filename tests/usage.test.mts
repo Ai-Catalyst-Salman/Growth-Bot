@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { formatBytes, formatFiles, parseUsageRpc, buildUsage, walkBucket, NOTES, USAGE_TABLES } = await import("../src/lib/usage-core.ts");
+const { formatBytes, formatFiles, formatPct, quota, FREE_TIER, parseUsageRpc, buildUsage, walkBucket, NOTES, USAGE_TABLES } = await import(
+  "../src/lib/usage-core.ts"
+);
 import type { StorageEntry } from "../src/lib/usage-core.ts";
 
 const rows = { raw_inputs: 12, document_chunks: 340, knowledge_rules: 27, slack_logs: 5 };
@@ -35,6 +37,55 @@ test("formatFiles: 0 files / 1 file / thousands separators / null", () => {
   assert.equal(formatFiles(null), "—");
 });
 
+test("free tier: 1 GB storage / 500 MB database", () => {
+  assert.equal(FREE_TIER.storageBytes, 1024 ** 3);
+  assert.equal(FREE_TIER.dbBytes, 500 * 1024 ** 2);
+  assert.equal(formatBytes(FREE_TIER.storageBytes), "1 GB");
+  assert.equal(formatBytes(FREE_TIER.dbBytes), "500 MB");
+});
+
+test("formatPct: 0% · <0.1% · one decimal under 10% · whole numbers above", () => {
+  assert.equal(formatPct(0), "0%");
+  assert.equal(formatPct(0.04), "<0.1%");
+  assert.equal(formatPct(0.146), "0.1%");
+  assert.equal(formatPct(4.8), "4.8%");
+  assert.equal(formatPct(5), "5%");
+  assert.equal(formatPct(42.6), "43%");
+  assert.equal(formatPct(130), "130%");
+});
+
+test("quota: percentage, bar width, warning levels and labels vs the free tier", () => {
+  const gb = FREE_TIER.storageBytes;
+  assert.deepEqual(quota(0, gb), { pct: 0, bar: 0, level: "ok", label: "0% of 1 GB" });
+  const tiny = quota(1024, gb);
+  assert.equal(tiny.label, "<0.1% of 1 GB");
+  assert.equal(tiny.bar, 0.75, "non-zero usage always shows a visible sliver");
+  assert.equal(quota(gb * 0.5, gb).level, "ok");
+  assert.equal(quota(gb * 0.7, gb).level, "warn");
+  assert.equal(quota(gb * 0.95, gb).level, "critical");
+  const over = quota(gb * 1.3, gb);
+  assert.deepEqual([over.bar, over.level, over.label], [100, "critical", "130% of 1 GB"], "bar caps at 100%, label shows the real overage");
+  assert.equal(quota(250 * 1024 ** 2, FREE_TIER.dbBytes).label, "50% of 500 MB");
+});
+
+test("quota: unknown usage → no bar, '— of …'; partial scans are marked as a minimum", () => {
+  assert.deepEqual(quota(null, FREE_TIER.dbBytes), { pct: null, bar: 0, level: "unknown", label: "— of 500 MB" });
+  assert.equal(quota(10_737_418, FREE_TIER.storageBytes, true).label, "≥ 1% of 1 GB");
+  assert.equal(quota(5, 0).level, "unknown", "a zero/invalid limit never divides by zero");
+});
+
+test("buildUsage wires quotas: empty → 0%, errored → unknown, partial → ≥", () => {
+  const empty = buildUsage({ rows, rpc: parseUsageRpc({ db_bytes: 0, tables: {}, buckets: [] }), rpcMissing: false, fallback: null });
+  assert.equal(empty.storage.quota.label, "0% of 1 GB");
+  assert.equal(empty.database.quota.label, "0% of 500 MB");
+  const errored = buildUsage({ rows: noRows, rpc: null, rpcMissing: false, fallback: null });
+  assert.equal(errored.storage.quota.level, "unknown");
+  assert.equal(errored.database.quota.label, "— of 500 MB");
+  const partial = buildUsage({ rows, rpc: null, rpcMissing: true, fallback: { buckets: [{ name: "b", bytes: 10_737_418, objects: 3 }], complete: false } });
+  assert.equal(partial.storage.quota.label, "≥ 1% of 1 GB");
+  assert.equal(partial.database.quota.level, "unknown", "no DB size without the SQL helper");
+});
+
 test("parseUsageRpc keeps only known tables and valid numbers; rejects junk", () => {
   const p = parseUsageRpc(rpcData)!;
   assert.equal(p.dbBytes, 25_165_824);
@@ -50,7 +101,8 @@ test("parseUsageRpc keeps only known tables and valid numbers; rejects junk", ()
 
 test("buildUsage with the SQL helper: totals, per-table sizes, buckets sorted, no note", () => {
   const u = buildUsage({ rows, rpc: parseUsageRpc(rpcData), rpcMissing: false, fallback: null });
-  assert.deepEqual(u.storage, {
+  const { quota: storageQuota, ...storage } = u.storage;
+  assert.deepEqual(storage, {
     state: "ok",
     bytes: 1_572_864,
     objects: 9,
@@ -59,6 +111,8 @@ test("buildUsage with the SQL helper: totals, per-table sizes, buckets sorted, n
       { name: "empty", bytes: 0, objects: 0 },
     ],
   });
+  assert.equal(storageQuota.label, "0.1% of 1 GB");
+  assert.equal(u.database.quota.label, "4.8% of 500 MB");
   assert.equal(u.database.bytes, 25_165_824);
   assert.deepEqual(
     u.database.tables.map((t) => [t.key, t.rows, t.bytes]),

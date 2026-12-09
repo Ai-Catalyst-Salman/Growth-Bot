@@ -7,10 +7,42 @@ import type { Count } from "./overview-core.ts";
 
 export const USAGE_TABLES = [
   { key: "raw_inputs", label: "Knowledge sources" },
-  { key: "document_chunks", label: "Chunks · 768d vectors" },
+  { key: "document_chunks", label: "Searchable chunks" },
   { key: "knowledge_rules", label: "Rules" },
-  { key: "slack_logs", label: "Slack conversation logs" },
+  { key: "slack_logs", label: "Slack conversations" },
 ] as const;
+
+/** Supabase Free plan limits the bars are measured against. */
+export const FREE_TIER = { storageBytes: 1024 ** 3, dbBytes: 500 * 1024 ** 2 } as const;
+
+export type QuotaLevel = "ok" | "warn" | "critical" | "unknown";
+export type Quota = {
+  /** Exact share used (may exceed 100), or null when usage is unknown. */
+  pct: number | null;
+  /** Bar width 0–100. */
+  bar: number;
+  level: QuotaLevel;
+  /** e.g. "0.1% of 1 GB", "<0.1% of 500 MB", "— of 1 GB". */
+  label: string;
+};
+
+export function formatPct(p: number): string {
+  if (p === 0) return "0%";
+  if (p < 0.1) return "<0.1%";
+  if (p < 10) return `${p.toFixed(1).replace(/\.0$/, "")}%`;
+  return `${Math.round(p)}%`;
+}
+
+/** Usage vs a plan limit; `atLeast` marks a partial (minimum) measurement. */
+export function quota(used: number | null, limit: number, atLeast = false): Quota {
+  const of = `of ${formatBytes(limit)}`;
+  if (used === null || !(limit > 0)) return { pct: null, bar: 0, level: "unknown", label: `— ${of}` };
+  const pct = (used / limit) * 100;
+  const level: QuotaLevel = pct >= 90 ? "critical" : pct >= 70 ? "warn" : "ok";
+  // A non-zero amount always shows a sliver so it's visibly "in use".
+  const bar = used > 0 ? Math.min(100, Math.max(pct, 0.75)) : 0;
+  return { pct, bar, level, label: `${atLeast ? "≥ " : ""}${formatPct(pct)} ${of}` };
+}
 export type UsageTable = (typeof USAGE_TABLES)[number]["key"];
 
 /** Shape returned by public.admin_usage_stats() (optional SQL helper in supabase/schema.sql). */
@@ -28,9 +60,11 @@ export type Usage = {
     bytes: number | null;
     objects: number | null;
     buckets: BucketUsage[];
+    quota: Quota;
   };
   database: {
     bytes: number | null;
+    quota: Quota;
     tables: { key: UsageTable; label: string; rows: Count; bytes: number | null }[];
   };
   /** Fixed, safe hint shown under the card (or null). */
@@ -102,9 +136,17 @@ export function buildUsage(i: {
   else if (!i.rpc) note = NOTES.unavailable;
   if (state === "partial") note = note ? `${note} ${NOTES.partialWalk}` : NOTES.partialWalk;
 
+  const storageBytes = sum("bytes");
+  const dbBytes = i.rpc?.dbBytes ?? null;
   return {
-    storage: { state, bytes: sum("bytes"), objects: sum("objects"), buckets: [...buckets].sort((a, b) => b.bytes - a.bytes) },
-    database: { bytes: i.rpc?.dbBytes ?? null, tables },
+    storage: {
+      state,
+      bytes: storageBytes,
+      objects: sum("objects"),
+      buckets: [...buckets].sort((a, b) => b.bytes - a.bytes),
+      quota: quota(storageBytes, FREE_TIER.storageBytes, state === "partial"),
+    },
+    database: { bytes: dbBytes, quota: quota(dbBytes, FREE_TIER.dbBytes), tables },
     note,
   };
 }

@@ -8,10 +8,10 @@ const STATE: Record<StageState, { label: string; dot: string; pill: string }> = 
   planned: { label: "Planned", dot: "border border-border-strong bg-transparent", pill: "text-muted ring-border bg-white/[0.03]" },
 };
 
-/** Build pipeline: four stages, connected left→right on wide screens, stacked on narrow ones. */
+/** System status: the four parts of the assistant, connected left→right on wide screens, stacked on narrow ones. */
 export function StageStrip({ stages }: { stages: Overview["stages"] }) {
   return (
-    <section aria-label="Build stages" className="glass rounded-2xl p-4">
+    <section aria-label="System status" className="glass rounded-2xl p-4">
       <ol className="grid gap-4 md:grid-cols-4 md:gap-0">
         {stages.map((s, i) => {
           const st = STATE[s.state];
@@ -23,12 +23,11 @@ export function StageStrip({ stages }: { stages: Overview["stages"] }) {
               <span className={cn("relative z-10 mt-0.5 h-3.5 w-3.5 shrink-0 rounded-full md:mt-0", st.dot)} aria-hidden="true" />
               <div className="min-w-0 space-y-1">
                 <p className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-[10px] tracking-[0.12em] text-muted uppercase">{`Stage ${s.id}`}</span>
+                  <span className="text-sm leading-snug font-medium">{s.title}</span>
                   <span className={cn("rounded-full px-1.5 py-px text-[10px] font-medium ring-1 ring-inset", st.pill)}>{st.label}</span>
                 </p>
-                <p className="text-sm leading-snug font-medium">{s.title}</p>
                 {s.detail && <p className="text-xs text-amber-300/90">{s.detail}</p>}
-                {s.tech && <p className="font-mono text-[10.5px] text-muted/80">{s.tech}</p>}
+                {s.tech && <p className="text-xs text-muted">{s.tech}</p>}
               </div>
             </li>
           );

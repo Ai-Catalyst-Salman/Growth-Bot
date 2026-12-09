@@ -4,7 +4,7 @@ import type { Overview } from "@/lib/overview-core";
 
 export function IntegrationsCard({ integrations }: { integrations: Overview["integrations"] }) {
   return (
-    <Card>
+    <Card className="h-full">
       <CardHeader
         title="Connected services"
         right={
@@ -40,7 +40,7 @@ function Row({ label, value, tech }: { label: string; value: React.ReactNode; te
 export function RuntimeCard({ runtime, slack }: { runtime: Overview["runtime"]; slack: Overview["slack"] }) {
   const { llm, embedding } = runtime;
   return (
-    <Card>
+    <Card className="h-full">
       <CardHeader title="How the assistant runs" />
       <dl className="divide-y divide-border">
         <Row label="Answers with" value={<Chip tone="accent">{llm.model}</Chip>} tech={llm.provider} />
@@ -49,7 +49,7 @@ export function RuntimeCard({ runtime, slack }: { runtime: Overview["runtime"]; 
           value={llm.fallback_provider === "none" ? <span className="text-muted">None</span> : <Chip>{llm.fallback_model}</Chip>}
           tech={llm.fallback_provider === "none" ? undefined : llm.fallback_provider}
         />
-        <Row label="Memory model" value={<Chip>{embedding.model}</Chip>} tech={`${embedding.dimensions}d vectors`} />
+        <Row label="Search model" value={<Chip>{embedding.model}</Chip>} tech="finds the right knowledge for each question" />
         <Row
           label="Slack replies"
           value={`DMs ${slack.dm ? "on" : "off"} · @mentions ${slack.mention ? "on" : "off"}`}

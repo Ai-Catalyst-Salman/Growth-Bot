@@ -37,6 +37,12 @@ export async function getOverview(): Promise<OverviewData> {
       .select("id, title, source_type, status, chunk_count, created_at")
       .order("created_at", { ascending: false })
       .limit(5),
+    // Display-safe columns only: never `error`, bot_response or user ids.
+    slackRecent: db
+      .from("slack_logs")
+      .select("id, created_at, trigger, user_message, status, escalated")
+      .order("created_at", { ascending: false })
+      .limit(5),
   };
 
   const keys = Object.keys(queries) as (keyof typeof queries)[];

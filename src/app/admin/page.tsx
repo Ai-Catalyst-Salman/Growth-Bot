@@ -8,6 +8,8 @@ import { getUsage } from "@/lib/usage";
 import type { Usage } from "@/lib/usage-core";
 import { buttonStyles } from "@/components/ui";
 import { ActivityFeed } from "./overview/activity-feed";
+import { AttentionStrip } from "./overview/attention-strip";
+import { SlackPulse } from "./overview/slack-pulse";
 import { KpiCards } from "./overview/kpi-cards";
 import { IntegrationsCard, RuntimeCard } from "./overview/ops-cards";
 import { OutageCard } from "./overview/outage-card";
@@ -59,16 +61,23 @@ async function CommandCenterContent() {
     console.error("[overview]", redactSecrets(err instanceof Error ? `${err.name}: ${err.message}` : String(err)));
     return <OutageCard />;
   }
+  const slackOn = Boolean(o.integrations.find((i) => i.slug === "slack")?.enabled);
   return (
     <div className="space-y-6">
+      <AttentionStrip items={o.attention} />
       <KpiCards o={o} />
       <StageStrip stages={o.stages} />
-      <div className="grid gap-4 lg:grid-cols-2">
-        <IntegrationsCard integrations={o.integrations} />
-        <RuntimeCard runtime={o.runtime} slack={o.slack} />
+      <div className="grid items-stretch gap-4 lg:grid-cols-2">
+        <SlackPulse items={o.slackRecent} now={o.asOf} slackOn={slackOn} />
+        <ActivityFeed recent={o.recent} now={o.asOf} />
       </div>
-      <UsageCard usage={usage} />
-      <ActivityFeed recent={o.recent} now={o.asOf} />
+      <div className="grid items-stretch gap-4 lg:grid-cols-3">
+        <div className="lg:col-span-2">
+          <UsageCard usage={usage} />
+        </div>
+        <IntegrationsCard integrations={o.integrations} />
+      </div>
+      <RuntimeCard runtime={o.runtime} slack={o.slack} />
     </div>
   );
 }
@@ -76,6 +85,7 @@ async function CommandCenterContent() {
 function Skeleton() {
   return (
     <div className="space-y-6" aria-busy="true" aria-label="Loading command center">
+      <div className="glass h-12 animate-pulse rounded-2xl" />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[0, 1, 2, 3].map((i) => (
           <div key={i} className="glass h-44 animate-pulse rounded-2xl" />

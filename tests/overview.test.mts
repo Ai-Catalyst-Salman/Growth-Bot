@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { countOf, assemble, stages, compact, pct } = await import("../src/lib/overview-core.ts");
+const { countOf, assemble, stages, compact, pct, attention, toPulse } = await import("../src/lib/overview-core.ts");
 const { classifyAdmin, ServiceUnavailableError } = await import("../src/lib/auth-errors.ts");
 
 const ok = <T,>(value: T): PromiseSettledResult<T> => ({ status: "fulfilled", value });
@@ -15,10 +15,20 @@ const runtime = {
 } as const;
 
 const integrations = [
-  { slug: "gemini", enabled: true, last_test_details: {} },
-  { slug: "groq", enabled: true, last_test_details: {} },
-  { slug: "slack", enabled: true, last_test_details: { bot_user: "growth_head_ai" } },
+  { slug: "gemini", enabled: true, last_test_status: "ok", last_test_details: {} },
+  { slug: "groq", enabled: true, last_test_status: "ok", last_test_details: {} },
+  { slug: "slack", enabled: true, last_test_status: "ok", last_test_details: { bot_user: "growth_head_ai" } },
 ];
+
+const slackRow = (over: Record<string, unknown> = {}) => ({
+  id: "s1",
+  created_at: "2026-12-08T10:00:00Z",
+  trigger: "mention",
+  user_message: "<@U0BOT> venue kab confirm hoga?",
+  status: "responded",
+  escalated: false,
+  ...over,
+});
 
 function allOk() {
   return {
@@ -36,6 +46,7 @@ function allOk() {
     slackLogs: n(0),
     persona: ok({ data: { name: "Vaishnavi (default)", version: 1, guardrails: ["a", "b", "c", "d"] }, error: null }),
     recent: ok({ data: [{ id: "1", title: "t", source_type: "manual", status: "indexed", chunk_count: 5, created_at: "2026-12-02T10:00:00Z" }], error: null }),
+    slackRecent: ok({ data: [slackRow()], error: null }),
   };
 }
 
@@ -87,18 +98,78 @@ test("stages: 2A live / attention (gemini off) / attention (failed); 2B live; 2C
       ["3B", "live"],
     ],
   );
-  assert.equal(s[0].tech, "768d embeddings");
-  assert.equal(s[3].tech, "@growth_head_ai · grace 3m / 1m");
+  assert.deepEqual(
+    s.map((x) => x.title),
+    ["Knowledge Ingestion", "Rule Approval", "Persona & Guardrails", "Slack Live Bot"],
+  );
+  assert.equal(s[0].tech, null, "no engineering jargon (768d) in the status strip");
+  assert.equal(s[3].tech, "@growth_head_ai · waits 3m in channels / 1m in DMs");
   assert.match(stages({ ...base, geminiOn: false })[0].detail ?? "", /Gemini is switched off/);
   assert.equal(stages({ ...base, failed: 2 })[0].state, "attention");
   assert.match(stages({ ...base, failed: 2 })[0].detail ?? "", /2 sources failed/);
   assert.equal(stages({ ...base, indexed: 0 })[0].state, "attention");
-  assert.equal(stages({ ...base, slackHandle: null })[3].tech, "grace 3m / 1m");
+  assert.equal(stages({ ...base, slackHandle: null })[3].tech, "waits 3m in channels / 1m in DMs");
   assert.match(stages({ ...base, pendingRules: 3 })[1].detail ?? "", /3 rules waiting for review/);
   assert.equal(stages({ ...base, pendingRules: 1 })[1].detail, "1 rule waiting for review");
   assert.equal(stages({ ...base, slackOn: false })[3].state, "attention");
   assert.match(stages({ ...base, slackOn: false })[3].detail ?? "", /Slack integration is switched off/);
   assert.equal(stages({ ...base, slackLogs: 12 })[3].detail, "12 conversations logged");
+});
+
+const integ = (enabled: boolean, last_test_status = "ok") => ({ enabled, last_test_status }) as never;
+
+test("attention: all clear → no items", () => {
+  assert.deepEqual(attention({ failed: 0, pendingRules: 0, gemini: integ(true), slack: integ(true) }), []);
+  assert.deepEqual(attention({ failed: null, pendingRules: null, gemini: integ(true), slack: integ(true) }), [], "unknown counts don't raise alarms");
+});
+
+test("attention: pending rules → 'N rules waiting for approval' with a Review now CTA", () => {
+  const [a] = attention({ failed: 0, pendingRules: 9, gemini: integ(true), slack: integ(true) });
+  assert.deepEqual(a, { id: "rules", tone: "warn", text: "9 rules waiting for approval", cta: "Review now", href: "/admin/knowledge" });
+  assert.equal(attention({ failed: 0, pendingRules: 1, gemini: integ(true), slack: integ(true) })[0].text, "1 rule waiting for approval");
+});
+
+test("attention: errors first (Gemini off/failed, failed sources), then Slack, then rules", () => {
+  const items = attention({ failed: 2, pendingRules: 3, gemini: integ(false), slack: integ(true, "error") });
+  assert.deepEqual(
+    items.map((i) => [i.id, i.tone]),
+    [
+      ["gemini", "error"],
+      ["failed", "error"],
+      ["slack", "warn"],
+      ["rules", "warn"],
+    ],
+  );
+  assert.match(items[0].text, /Gemini is switched off/);
+  assert.equal(items[1].text, "2 knowledge sources failed to index");
+  assert.match(items[2].text, /Slack bot failed its last connection test/);
+  assert.match(attention({ failed: 0, pendingRules: 0, gemini: integ(true, "error"), slack: integ(true) })[0].text, /Gemini failed its last connection test/);
+  assert.equal(attention({ failed: 0, pendingRules: 0, gemini: undefined, slack: undefined }).length, 2, "missing integrations count as disconnected");
+  for (const i of items) assert.match(i.href, /^\/admin\//);
+});
+
+test("toPulse: DM/channel badge, Slack markup → readable preview, status mapping, no error text", () => {
+  const p = toPulse(slackRow() as never);
+  assert.deepEqual(p, { id: "s1", created_at: "2026-12-08T10:00:00Z", where: "Channel", preview: "@… venue kab confirm hoga?", status: "replied" });
+  assert.equal(toPulse(slackRow({ trigger: "dm" }) as never).where, "DM");
+  assert.equal(toPulse(slackRow({ escalated: true }) as never).status, "escalated", "escalation wins over the raw status");
+  assert.equal(toPulse(slackRow({ status: "skipped" }) as never).status, "skipped");
+  assert.equal(toPulse(slackRow({ status: "queued" }) as never).status, "waiting");
+  assert.equal(toPulse(slackRow({ status: "human_handled" }) as never).status, "human");
+  assert.equal(toPulse(slackRow({ status: "error", error: "PGRST116 key=gsk_SECRET" }) as never).status, "failed");
+  assert.ok(!JSON.stringify(toPulse(slackRow({ status: "error", error: "PGRST116 key=gsk_SECRET" }) as never)).includes("SECRET"));
+  assert.equal(toPulse(slackRow({ user_message: "<#C123|general> see <https://x.test|deck> &amp; notes" }) as never).preview, "#general see deck & notes");
+  assert.equal(toPulse(slackRow({ user_message: null }) as never).preview, "(no text)");
+  const long = toPulse(slackRow({ user_message: "a ".repeat(200) }) as never).preview;
+  assert.ok(long.length <= 90 && long.endsWith("…"));
+});
+
+test("assemble: slackRecent + attention are wired; a failed Slack query → empty list, not a crash", () => {
+  const o = assemble(allOk() as never, ctx);
+  assert.equal(o.slackRecent.length, 1);
+  assert.equal(o.slackRecent[0].status, "replied");
+  assert.deepEqual(o.attention.map((a) => a.id), ["rules"], "2 pending rules from allOk()");
+  assert.deepEqual(assemble({ ...allOk(), slackRecent: bad } as never, ctx).slackRecent, []);
 });
 
 test("compact: null→— · 950 · 10.2k · 1.2M", () => {
