@@ -1,8 +1,15 @@
+import { redactPii } from "../guardrails.ts";
 import { UserError } from "../knowledge/pipeline.ts";
 import { buildPrompt, parseRules, type NewRule } from "../rules/core.ts";
 import { unescapeSlack, type SlackLog } from "./schema.ts";
 
 const MAX_LEARNED_RULES = 5;
+
+/** Admin log view: every free-text field is PII-redacted (emails, phones, IDs, secrets). */
+export function redactLog(log: SlackLog): SlackLog {
+  const r = (s: string | null) => (s == null ? s : redactPii(s));
+  return { ...log, user_message: r(log.user_message), bot_response: r(log.bot_response), human_reply: r(log.human_reply), error: r(log.error) };
+}
 
 /** Stage 3B logs + "Learn" (Slack conversation → PENDING rule candidates). Pure; I/O via LearnDeps. */
 

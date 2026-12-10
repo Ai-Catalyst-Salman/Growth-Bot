@@ -124,6 +124,7 @@ const RESULT = {
   escalated: false,
   latencyMs: 900,
   debug: { rules: [], chunks: [] },
+  guard: { injection: null, ungrounded: false, flaggedRefs: [] },
 };
 
 /** In-memory slack_logs with the same conditional-update semantics as deps.ts. */
@@ -363,4 +364,38 @@ test("learn: already learned, no reply, nothing grounded, or all duplicates → 
   await assert.rejects(logs.learnFromLog(learnDeps({ getLog: async () => ({ ...LOG, human_reply: null }) }), "l", "a"), /no reply/);
   await assert.rejects(logs.learnFromLog(learnDeps({ generate: async () => '{"rules":[]}' }), "l", "a"), /No clear/);
   await assert.rejects(logs.learnFromLog(learnDeps({ insertPendingRules: async () => [] }), "l", "a"), /already exist/);
+});
+
+// ---------------------------------------------------------------------------- guardrails (redaction + trace)
+
+test("guardrails: asker's message is stored PII-redacted, but the model still gets the original question", async () => {
+  const stored: string[] = [];
+  let asked = "";
+  const f = fakeDeps({ answer: async (question) => ((asked = question), RESULT) });
+  const insert = f.d.insertQueued;
+  f.d.insertQueued = async (q, due) => (stored.push(q.text), insert(q, due));
+  await slack.handleQuestion(f.d, { ...Q, text: "mera number +91 98765 43210 hai, mail a.b@example.com — rate?" });
+  assert.equal(stored.length, 1);
+  assert.ok(!stored[0].includes("98765 43210") && !stored[0].includes("a.b@example.com"));
+  assert.match(asked, /98765 43210/);
+});
+
+test("guardrails: the guard trace is recorded on the log row", async () => {
+  const guard = { injection: "question" as const, ungrounded: false, flaggedRefs: [] };
+  const f = fakeDeps({ answer: async () => ({ ...RESULT, escalated: true, guard }) });
+  await slack.handleQuestion(f.d, Q);
+  assert.deepEqual(f.rows.get("log1")!.metadata, { guard });
+});
+
+test("guardrails: Slack reply redacts card/PAN but keeps the business phone; Growth Head reply loses IDs", async () => {
+  const f = fakeDeps({ answer: async () => ({ ...RESULT, answer: "Card 4111 1111 1111 1111, PAN ABCPE1234F, call +91 98765 43210" }) });
+  await slack.handleQuestion(f.d, Q);
+  assert.ok(!f.posts[0].text.includes("4111 1111 1111 1111") && !f.posts[0].text.includes("ABCPE1234F"));
+  assert.match(f.posts[0].text, /\+91 98765 43210/);
+
+  const h = fakeDeps({ duringSleep: async (d) => void (await slack.handleHumanReply(d, { kind: "human_reply", channelId: Q.channelId, threadTs: Q.threadTs, text: "PAN ABCPE1234F, call +91 98765 43210" })) });
+  await slack.handleQuestion(h.d, Q);
+  const reply = h.rows.get("log1")!.human_reply as string;
+  assert.ok(!reply.includes("ABCPE1234F"));
+  assert.match(reply, /98765 43210/);
 });

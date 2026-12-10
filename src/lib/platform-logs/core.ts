@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { redactPii } from "../guardrails.ts";
 import { safeStoredError } from "../safe-error.ts";
-import { scrubSecrets } from "../secrets.ts";
 
 /**
  * Platform logs: one timeline built from rows the app already stores (no extra table).
@@ -44,9 +44,9 @@ export const platformLogQuerySchema = z
   .strict();
 export type PlatformLogQuery = z.infer<typeof platformLogQuerySchema>;
 
-/** Secret-scrub + collapse whitespace + cap. */
+/** PII/secret redaction + collapse whitespace + cap. */
 export function clean(s: string | null | undefined, max = 200): string {
-  const t = scrubSecrets(String(s ?? "")).replace(/\s+/g, " ").trim();
+  const t = redactPii(String(s ?? "")).replace(/\s+/g, " ").trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
@@ -68,7 +68,17 @@ export type SlackLogRow = {
   escalated: boolean | null;
   model_used: string | null;
   latency_ms: number | null;
+  metadata?: { guard?: { injection?: string | null; ungrounded?: boolean } } | null;
 };
+
+/** Guardrail trace stored by the Slack bot → short label (null = guardrails didn't step in). */
+export function guardLabel(m: SlackLogRow["metadata"]): string | null {
+  const g = m?.guard;
+  if (g?.injection === "question") return "Injection in question — blocked";
+  if (g?.injection === "retrieved") return "Injection in retrieved text — blocked";
+  if (g?.ungrounded) return "Ungrounded answer — replaced by fallback";
+  return null;
+}
 
 const SLACK_STATUS: Record<string, EventStatus> = { responded: "ok", human_handled: "ok", queued: "pending", skipped: "skipped", error: "error" };
 const SLACK_ACTION: Record<string, string> = {
@@ -95,6 +105,7 @@ export function slackEvent(r: SlackLogRow): PlatformEvent {
       ["Model", r.model_used],
       ["Latency", r.latency_ms != null ? `${(r.latency_ms / 1000).toFixed(1)}s` : null],
       ["Escalated", r.escalated ? "yes" : null],
+      ["Guard", guardLabel(r.metadata)],
     ]),
   };
 }

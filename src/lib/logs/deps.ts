@@ -1,7 +1,7 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createRuleDeps } from "../rules/deps.ts";
-import type { LearnDeps } from "./core.ts";
+import { redactLog, type LearnDeps } from "./core.ts";
 import { PAGE_SIZE, type logQuerySchema, type SlackLog } from "./schema.ts";
 import type { z } from "zod";
 
@@ -20,7 +20,7 @@ export async function listLogs(q: z.infer<typeof logQuerySchema>): Promise<Slack
   if (q.before) query = query.lt("created_at", q.before);
   const { data, error } = await query;
   if (error) fail("read", error.message);
-  return (data ?? []) as SlackLog[];
+  return ((data ?? []) as SlackLog[]).map(redactLog);
 }
 
 export function createLearnDeps(): LearnDeps {

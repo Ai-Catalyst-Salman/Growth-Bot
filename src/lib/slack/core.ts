@@ -1,14 +1,16 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { redactHighRisk, redactPii } from "../guardrails.ts";
 import { friendlyError } from "../knowledge/pipeline.ts";
 import type { RagResult } from "../rag/schema.ts";
 import { ragQuestionSchema } from "../rag/schema.ts";
-import { scrubSecrets } from "../secrets.ts";
 import type { SlackSettings } from "../settings-schema.ts";
 
 /**
  * Stage 3B Slack bot. Pure logic; all I/O goes through SlackDeps (deps.ts).
  * Every request is signature-checked; Slack text is untrusted (RAG fences it);
  * replies are escaped so the bot can never ping @channel/@here/users.
+ * Redaction: the asker's message and errors are stored PII-redacted; the bot reply and the
+ * Growth Head's reply keep business contacts (they feed posting/learning) but lose secrets and IDs.
  */
 
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -95,8 +97,8 @@ export function routeEvent(payload: unknown, settings: SlackSettings): Action {
   return { kind: "ignore", reason: "plain channel message" };
 }
 
-/** Plain text for Slack: secrets scrubbed, & < > escaped (no <!channel>, <@U…>, links). */
-export const toSlackText = (s: string) => scrubSecrets(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+/** Plain text for Slack: secrets + high-risk IDs redacted, & < > escaped (no <!channel>, <@U…>, links). */
+export const toSlackText = (s: string) => redactHighRisk(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export function formatReply(r: Pick<RagResult, "answer" | "citations">): string {
   const sources = [...new Set(r.citations.map((c) => c.sourceTitle).filter((t): t is string => !!t))].slice(0, 5);
@@ -135,7 +137,7 @@ export type SlackDeps = {
   now(): number;
 };
 
-const safeError = (err: unknown) => scrubSecrets(friendlyError(err)).slice(0, 500);
+const safeError = (err: unknown) => redactPii(friendlyError(err)).slice(0, 500);
 
 /** Background job for one question. Never throws: outcomes are recorded on the log row. */
 export async function handleQuestion(deps: SlackDeps, q: Question): Promise<void> {
@@ -143,7 +145,7 @@ export async function handleQuestion(deps: SlackDeps, q: Question): Promise<void
   const settings = await deps.getSettings();
   const minutes = q.trigger === "dm" ? settings.grace_window_dm_minutes : settings.grace_window_channel_minutes;
   const due = started + minutes * 60_000;
-  const id = await deps.insertQueued(q, new Date(due).toISOString());
+  const id = await deps.insertQueued({ ...q, text: redactPii(q.text) }, new Date(due).toISOString());
   if (!id) return; // duplicate delivery
 
   try {
@@ -163,6 +165,7 @@ export async function handleQuestion(deps: SlackDeps, q: Question): Promise<void
       escalated: r.escalated,
       model_used: r.modelUsed,
       latency_ms: r.latencyMs,
+      metadata: { guard: r.guard },
     });
     if (!stillQueued) return; // Growth Head already answered
 
@@ -223,7 +226,7 @@ export async function recoverQueued(deps: SlackDeps, bootMs: number): Promise<vo
 
 export async function handleHumanReply(deps: SlackDeps, a: Extract<Action, { kind: "human_reply" }>): Promise<void> {
   try {
-    await deps.markHumanHandled(a.channelId, a.threadTs, scrubSecrets(a.text));
+    await deps.markHumanHandled(a.channelId, a.threadTs, redactHighRisk(a.text));
   } catch (err) {
     console.error("[slack] override failed:", safeError(err));
   }

@@ -30,8 +30,20 @@ export type ContextRule = { id: string; title: string; rule_text: string; priori
 
 export type Citation = { ref: string; sourceTitle: string | null; rawInputId: string; similarity: number; snippet: string };
 
+/** Why the guardrails stepped in (recorded in logs/traces). */
+export type RagGuard = {
+  injection: "question" | "retrieved" | null;
+  /** The model answered without citing any rule or excerpt → replaced by the fallback. */
+  ungrounded: boolean;
+  /** Rule/excerpt refs whose text looked like an injection attempt. */
+  flaggedRefs: string[];
+};
+
+export const NO_GUARD: RagGuard = { injection: null, ungrounded: false, flaggedRefs: [] };
+
 export type RagResult = {
   answer: string;
+  guard: RagGuard;
   citations: Citation[];
   matchedRulesCount: number;
   usedFallback: boolean;

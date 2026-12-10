@@ -38,7 +38,7 @@ export async function listPlatformEvents(q: PlatformLogQuery): Promise<PlatformL
           await rows(
             db
               .from("slack_logs")
-              .select("id, created_at, trigger, channel_id, user_message, bot_response, status, skip_reason, error, escalated, model_used, latency_ms")
+              .select("id, created_at, trigger, channel_id, user_message, bot_response, status, skip_reason, error, escalated, model_used, latency_ms, metadata")
               .order("created_at", { ascending: false })
               .limit(PER_SOURCE_LIMIT),
           )
