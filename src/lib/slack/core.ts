@@ -101,8 +101,7 @@ export function routeEvent(payload: unknown, settings: SlackSettings): Action {
 export const toSlackText = (s: string) => redactHighRisk(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export function formatReply(r: Pick<RagResult, "answer" | "citations">): string {
-  const sources = [...new Set(r.citations.map((c) => c.sourceTitle).filter((t): t is string => !!t))].slice(0, 5);
-  return toSlackText(sources.length ? `${r.answer}\n\n_Sources: ${sources.join(", ")}_` : r.answer).slice(0, 3900);
+  return toSlackText(r.answer).slice(0, 3900);
 }
 
 export type LogPatch = Record<string, unknown>;
