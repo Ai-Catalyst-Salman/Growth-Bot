@@ -12,6 +12,18 @@ const POST_TIMEOUT_MS = 10_000;
 const HISTORY_FETCH = 200; // replies come oldest first (one page); toHistory keeps the last few
 const limiter = createLimiter(5, 60_000); // per Slack user, per instance
 
+/** GET a Slack conversations.* read method; returns its messages or throws (no token in the error). */
+async function readMessages(method: "conversations.replies" | "conversations.history", params: Record<string, string>): Promise<SlackThreadMessage[]> {
+  const res = await fetch(`https://slack.com/api/${method}?${new URLSearchParams(params)}`, {
+    headers: { Authorization: `Bearer ${await getSecret("slack", "bot_token")}` },
+    signal: AbortSignal.timeout(POST_TIMEOUT_MS),
+    cache: "no-store",
+  });
+  const body = (await res.json().catch(() => null)) as { ok?: boolean; messages?: SlackThreadMessage[]; error?: string } | null;
+  if (!body?.ok || !Array.isArray(body.messages)) throw new Error(`Slack ${method} failed: ${String(body?.error ?? res.status).slice(0, 80)}`);
+  return body.messages;
+}
+
 function fail(op: string, message: string): never {
   throw new Error(`Database ${op} failed: ${message}`);
 }
@@ -91,17 +103,8 @@ export function createSlackDeps(): SlackDeps {
       return (data ?? []) as QueuedRow[];
     },
 
-    async getThreadMessages(channel, threadTs) {
-      const url = `https://slack.com/api/conversations.replies?${new URLSearchParams({ channel, ts: threadTs, limit: String(HISTORY_FETCH) })}`;
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${await getSecret("slack", "bot_token")}` },
-        signal: AbortSignal.timeout(POST_TIMEOUT_MS),
-        cache: "no-store",
-      });
-      const body = (await res.json().catch(() => null)) as { ok?: boolean; messages?: SlackThreadMessage[]; error?: string } | null;
-      if (!body?.ok || !Array.isArray(body.messages)) throw new Error(`Slack conversations.replies failed: ${String(body?.error ?? res.status).slice(0, 80)}`);
-      return body.messages;
-    },
+    getThreadMessages: (channel, threadTs) => readMessages("conversations.replies", { channel, ts: threadTs, limit: String(HISTORY_FETCH) }),
+    getRecentMessages: (channel, limit) => readMessages("conversations.history", { channel, limit: String(limit) }),
 
     answer: (question, history) => answerQuestion(createRagDeps(), { question, history }),
 

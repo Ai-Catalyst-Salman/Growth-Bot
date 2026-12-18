@@ -116,7 +116,9 @@ const unescapeSlack = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">
  */
 export function toHistory(messages: SlackThreadMessage[], beforeTs: string): HistoryTurn[] {
   const out: HistoryTurn[] = [];
-  for (const m of messages) {
+  // conversations.replies is oldest-first, conversations.history newest-first: normalise.
+  const ordered = [...messages].sort((a, b) => Number(a.ts ?? 0) - Number(b.ts ?? 0));
+  for (const m of ordered) {
     if (!m.ts || !TS.test(m.ts) || Number(m.ts) >= Number(beforeTs) || typeof m.text !== "string") continue;
     if (m.subtype && m.subtype !== "bot_message") continue;
     const text = clean(redactHighRisk(stripMentions(unescapeSlack(m.text)))).slice(0, MAX_HISTORY_TEXT).trim();
@@ -151,6 +153,8 @@ export type SlackDeps = {
   listQueuedBefore(beforeIso: string): Promise<QueuedRow[]>;
   /** Raw messages of a thread (oldest first). May throw; callers treat failure as "no history". */
   getThreadMessages(channelId: string, threadTs: string): Promise<SlackThreadMessage[]>;
+  /** Most recent top-level messages of a channel/DM (conversations.history). May throw. */
+  getRecentMessages(channelId: string, limit: number): Promise<SlackThreadMessage[]>;
   answer(question: string, history?: HistoryTurn[]): Promise<RagResult>;
   post(channelId: string, threadTs: string | null, text: string): Promise<string>;
   getSettings(): Promise<SlackSettings>;
@@ -161,11 +165,18 @@ export type SlackDeps = {
 
 const safeError = (err: unknown) => redactPii(friendlyError(err)).slice(0, 500);
 
-/** Earlier turns of the thread this question is in; [] for a new thread or if Slack can't be read. */
+/**
+ * Earlier conversation for this question: the thread's replies, or for a top-level DM the recent DM
+ * messages (1-on-1 chat memory). [] for a new channel thread or if Slack can't be read.
+ */
 export async function getThreadHistory(deps: SlackDeps, q: Question): Promise<HistoryTurn[]> {
-  if (q.threadTs === q.messageTs) return [];
+  const topLevel = q.threadTs === q.messageTs;
+  if (topLevel && q.trigger !== "dm") return [];
   try {
-    return toHistory(await deps.getThreadMessages(q.channelId, q.threadTs), q.messageTs);
+    const messages = topLevel
+      ? await deps.getRecentMessages(q.channelId, MAX_HISTORY + 1) // +1: the current message is dropped by toHistory
+      : await deps.getThreadMessages(q.channelId, q.threadTs);
+    return toHistory(messages, q.messageTs);
   } catch (err) {
     console.error("[slack] thread history unavailable:", safeError(err));
     return [];

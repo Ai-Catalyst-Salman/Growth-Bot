@@ -168,6 +168,7 @@ function fakeDeps(over: Partial<SlackDeps> & { duringSleep?: (d: SlackDeps) => P
       return [...rows.entries()].filter(([, r]) => r.status === "queued").map(([id, r]) => ({ id, ...r }) as never);
     },
     getThreadMessages: async () => [],
+    getRecentMessages: async () => [],
     answer: async () => RESULT,
     async post(channel, thread, text) {
       posts.push({ channel, thread, text });
@@ -396,6 +397,85 @@ test("thread replies: earlier thread messages reach answer() as history; formatR
     { role: "assistant", text: "30% advance, 7 din mein." },
   ]);
   assert.equal(f.posts[0].text, slack.formatReply(RESULT));
+});
+
+// ---------------------------------------------------------------------------- channel vs DM behaviour (route → answer → post)
+
+const routeQ = (event: Record<string, unknown>) => {
+  const a = slack.routeEvent(ev(event), settings());
+  assert.equal(a.kind, "question", JSON.stringify(event));
+  return (a as { q: Question }).q;
+};
+
+test("channel app_mention → reply posted in the thread (thread_ts = event.ts), no DM history lookup", async () => {
+  let recent = 0;
+  const f = fakeDeps({ getRecentMessages: async () => (recent++, []) });
+  await slack.handleQuestion(f.d, routeQ({ type: "app_mention" }));
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].thread, "1765000000.000100");
+  assert.equal(recent, 0);
+});
+
+test("message.channels / message.groups without a mention → ignored (no channel spam)", () => {
+  for (const e of [
+    { type: "message", channel_type: "channel", channel: "C0CHAN01", text: "lunch kab hai?" },
+    { type: "message", channel_type: "group", channel: "G0PRIV01", text: "anyone free?" },
+    { type: "message", channel_type: "channel", channel: "C0CHAN01", thread_ts: "1764999999.000001", text: "thread chatter" },
+    // With a mention it arrives again as app_mention; the plain message copy must not double-answer.
+    { type: "message", channel_type: "channel", channel: "C0CHAN01", text: "<@UBOT0001> price?" },
+  ]) assert.equal(slack.routeEvent(ev(e), settings()).kind, "ignore", JSON.stringify(e));
+});
+
+test("message.im (no thread_ts) → reply posted directly in the DM (no thread_ts), with recent DM history", async () => {
+  const fetched: [string, number][] = [];
+  let threadReads = 0;
+  let got: unknown;
+  const f = fakeDeps({
+    getRecentMessages: async (channel, limit) => {
+      fetched.push([channel, limit]);
+      // conversations.history is newest first, and includes the current message.
+      return [
+        { ts: "1765000000.000100", user: "UASKER01", text: "And for Delhi?" },
+        { ts: "1764999990.000200", bot_id: "B1", text: "London office ₹45k/month." },
+        { ts: "1764999980.000100", user: "UASKER01", text: "london office price?" },
+      ];
+    },
+    getThreadMessages: async () => (threadReads++, []),
+    answer: async (_q, history) => ((got = history), RESULT),
+  });
+  await slack.handleQuestion(f.d, routeQ({ type: "message", channel_type: "im", channel: "D0DMCHAN", text: "And for Delhi?" }));
+  assert.deepEqual(fetched, [["D0DMCHAN", 7]]);
+  assert.equal(threadReads, 0);
+  assert.deepEqual(got, [
+    { role: "user", text: "london office price?" },
+    { role: "assistant", text: "London office ₹45k/month." },
+  ]);
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].thread, null, "posted inline, not in a thread");
+});
+
+test("message.im inside a thread → stays in that thread and reads the thread's replies", async () => {
+  let recent = 0;
+  let threadOf = "";
+  const f = fakeDeps({ getRecentMessages: async () => (recent++, []), getThreadMessages: async (_c, ts) => ((threadOf = ts), []) });
+  await slack.handleQuestion(f.d, routeQ({ type: "message", channel_type: "im", channel: "D0DMCHAN", thread_ts: "1764999999.000001", text: "aur?" }));
+  assert.equal(f.posts[0].thread, "1764999999.000001");
+  assert.equal(threadOf, "1764999999.000001");
+  assert.equal(recent, 0);
+});
+
+test("DM history failure (conversations.history error) → still answers, without history", async () => {
+  let got: unknown = "unset";
+  const f = fakeDeps({ getRecentMessages: async () => Promise.reject(new Error("missing_scope")), answer: async (_q, h) => ((got = h), RESULT) });
+  await slack.handleQuestion(f.d, routeQ({ type: "message", channel_type: "im", channel: "D0DMCHAN", text: "office price?" }));
+  assert.deepEqual(got, []);
+  assert.equal(f.posts.length, 1);
+});
+
+test("bot / self DM messages → ignored (no reply loop)", () => {
+  const dm = { type: "message", channel_type: "im", channel: "D0DMCHAN", text: "London office ₹45k/month." };
+  for (const e of [{ ...dm, bot_id: "B1" }, { ...dm, user: "UBOT0001" }, { ...dm, subtype: "bot_message" }, { ...dm, subtype: "message_changed" }])
+    assert.equal(slack.routeEvent(ev(e), settings()).kind, "ignore", JSON.stringify(e));
 });
 
 test("guardrails: the guard trace is recorded on the log row", async () => {
