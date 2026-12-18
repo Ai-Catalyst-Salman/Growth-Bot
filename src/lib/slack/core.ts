@@ -1,8 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { redactHighRisk, redactPii } from "../guardrails.ts";
 import { friendlyError } from "../knowledge/pipeline.ts";
-import type { RagResult } from "../rag/schema.ts";
-import { ragQuestionSchema } from "../rag/schema.ts";
+import type { HistoryTurn, RagResult } from "../rag/schema.ts";
+import { MAX_HISTORY, MAX_HISTORY_TEXT, ragQuestionSchema } from "../rag/schema.ts";
+import { clean } from "../rules/schema.ts";
 import type { SlackSettings } from "../settings-schema.ts";
 
 /**
@@ -104,6 +105,26 @@ export function formatReply(r: Pick<RagResult, "answer" | "citations">): string 
   return toSlackText(r.answer).slice(0, 3900);
 }
 
+/** A message as returned by Slack conversations.replies (only the fields we read). */
+export type SlackThreadMessage = { ts?: string; user?: string; bot_id?: string; subtype?: string; text?: string };
+
+const unescapeSlack = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+/**
+ * Earlier thread messages → model history: only messages before `beforeTs`, user + bot turns,
+ * mentions stripped, secrets/high-risk IDs redacted, each capped, last MAX_HISTORY kept.
+ */
+export function toHistory(messages: SlackThreadMessage[], beforeTs: string): HistoryTurn[] {
+  const out: HistoryTurn[] = [];
+  for (const m of messages) {
+    if (!m.ts || !TS.test(m.ts) || Number(m.ts) >= Number(beforeTs) || typeof m.text !== "string") continue;
+    if (m.subtype && m.subtype !== "bot_message") continue;
+    const text = clean(redactHighRisk(stripMentions(unescapeSlack(m.text)))).slice(0, MAX_HISTORY_TEXT).trim();
+    if (text) out.push({ role: m.bot_id ? "assistant" : "user", text });
+  }
+  return out.slice(-MAX_HISTORY);
+}
+
 export type LogPatch = Record<string, unknown>;
 
 export type QueuedRow = {
@@ -128,7 +149,9 @@ export type SlackDeps = {
   markHumanHandled(channelId: string, threadTs: string, text: string): Promise<number>;
   /** Rows still queued that were created before `beforeIso` (i.e. by a previous server process). */
   listQueuedBefore(beforeIso: string): Promise<QueuedRow[]>;
-  answer(question: string): Promise<RagResult>;
+  /** Raw messages of a thread (oldest first). May throw; callers treat failure as "no history". */
+  getThreadMessages(channelId: string, threadTs: string): Promise<SlackThreadMessage[]>;
+  answer(question: string, history?: HistoryTurn[]): Promise<RagResult>;
   post(channelId: string, threadTs: string | null, text: string): Promise<string>;
   getSettings(): Promise<SlackSettings>;
   allow(userId: string): boolean;
@@ -137,6 +160,17 @@ export type SlackDeps = {
 };
 
 const safeError = (err: unknown) => redactPii(friendlyError(err)).slice(0, 500);
+
+/** Earlier turns of the thread this question is in; [] for a new thread or if Slack can't be read. */
+export async function getThreadHistory(deps: SlackDeps, q: Question): Promise<HistoryTurn[]> {
+  if (q.threadTs === q.messageTs) return [];
+  try {
+    return toHistory(await deps.getThreadMessages(q.channelId, q.threadTs), q.messageTs);
+  } catch (err) {
+    console.error("[slack] thread history unavailable:", safeError(err));
+    return [];
+  }
+}
 
 /** Background job for one question. Never throws: outcomes are recorded on the log row. */
 export async function handleQuestion(deps: SlackDeps, q: Question): Promise<void> {
@@ -157,7 +191,8 @@ export async function handleQuestion(deps: SlackDeps, q: Question): Promise<void
       await deps.update(id, { status: "skipped", skip_reason: "invalid_question" });
       return;
     }
-    const r = await deps.answer(parsed.data.question);
+    const history = await getThreadHistory(deps, q);
+    const r = await deps.answer(parsed.data.question, history);
     const stillQueued = await deps.updateIfQueued(id, {
       bot_response: formatReply(r),
       citations: r.citations,

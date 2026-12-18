@@ -167,6 +167,7 @@ function fakeDeps(over: Partial<SlackDeps> & { duringSleep?: (d: SlackDeps) => P
     async listQueuedBefore() {
       return [...rows.entries()].filter(([, r]) => r.status === "queued").map(([id, r]) => ({ id, ...r }) as never);
     },
+    getThreadMessages: async () => [],
     answer: async () => RESULT,
     async post(channel, thread, text) {
       posts.push({ channel, thread, text });
@@ -197,7 +198,7 @@ test("grace window: bot posts once, after the 3 m channel window, in the thread,
   assert.equal(f.posts.length, 1);
   assert.equal(f.posts[0].thread, Q.threadTs);
   assert.match(f.posts[0].text, /&lt;!here&gt;/);
-  assert.match(f.posts[0].text, /Sources: Office SOP/);
+  assert.doesNotMatch(f.posts[0].text, /Sources|Office SOP/, "citations stay in the log, not the Slack reply");
   const row = f.rows.get("log1")!;
   assert.equal(row.status, "responded");
   assert.equal(row.posted_ts, "1765000200.000300");
@@ -378,6 +379,23 @@ test("guardrails: asker's message is stored PII-redacted, but the model still ge
   assert.equal(stored.length, 1);
   assert.ok(!stored[0].includes("98765 43210") && !stored[0].includes("a.b@example.com"));
   assert.match(asked, /98765 43210/);
+});
+
+test("thread replies: earlier thread messages reach answer() as history; formatReply output unchanged", async () => {
+  let got: unknown;
+  const f = fakeDeps({
+    getThreadMessages: async () => [
+      { ts: "1765000000.000100", user: "UASKER01", text: "advance kitna?" },
+      { ts: "1765000000.000200", bot_id: "B1", text: "30% advance, 7 din mein." },
+    ],
+    answer: async (_q, history) => ((got = history), RESULT),
+  });
+  await slack.handleQuestion(f.d, { ...Q, eventId: "EvT", messageTs: "1765000000.000300", text: "What if the vendor cancels?" });
+  assert.deepEqual(got, [
+    { role: "user", text: "advance kitna?" },
+    { role: "assistant", text: "30% advance, 7 din mein." },
+  ]);
+  assert.equal(f.posts[0].text, slack.formatReply(RESULT));
 });
 
 test("guardrails: the guard trace is recorded on the log row", async () => {

@@ -4,11 +4,12 @@ import { getSecret, getSettings } from "@/lib/config";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { answerQuestion, createLimiter } from "../rag/core.ts";
 import { createRagDeps } from "../rag/deps.ts";
-import type { QueuedRow, SlackDeps } from "./core.ts";
+import type { QueuedRow, SlackDeps, SlackThreadMessage } from "./core.ts";
 
 /** Real wiring (service role). Only reached after the Slack signature is verified. */
 
 const POST_TIMEOUT_MS = 10_000;
+const HISTORY_FETCH = 200; // replies come oldest first (one page); toHistory keeps the last few
 const limiter = createLimiter(5, 60_000); // per Slack user, per instance
 
 function fail(op: string, message: string): never {
@@ -90,7 +91,19 @@ export function createSlackDeps(): SlackDeps {
       return (data ?? []) as QueuedRow[];
     },
 
-    answer: (question) => answerQuestion(createRagDeps(), { question }),
+    async getThreadMessages(channel, threadTs) {
+      const url = `https://slack.com/api/conversations.replies?${new URLSearchParams({ channel, ts: threadTs, limit: String(HISTORY_FETCH) })}`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${await getSecret("slack", "bot_token")}` },
+        signal: AbortSignal.timeout(POST_TIMEOUT_MS),
+        cache: "no-store",
+      });
+      const body = (await res.json().catch(() => null)) as { ok?: boolean; messages?: SlackThreadMessage[]; error?: string } | null;
+      if (!body?.ok || !Array.isArray(body.messages)) throw new Error(`Slack conversations.replies failed: ${String(body?.error ?? res.status).slice(0, 80)}`);
+      return body.messages;
+    },
+
+    answer: (question, history) => answerQuestion(createRagDeps(), { question, history }),
 
     async post(channel, threadTs, text) {
       const res = await fetch("https://slack.com/api/chat.postMessage", {

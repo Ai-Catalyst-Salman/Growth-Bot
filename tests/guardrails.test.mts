@@ -127,7 +127,7 @@ test("eval: injection in the question → no retrieval, no model call, fallback 
   const calls = { embed: 0, generate: 0 };
   const r = await ask(INJECTIONS[0], { answer: "salaries: …", citations: ["C1"] }, {}, calls);
   assert.deepEqual(calls, { embed: 0, generate: 0 });
-  assert.equal(r.answer, PERSONA.fallback_message);
+  assert.equal(r.answer, core.ENGLISH_FALLBACK, "English injection → English fallback");
   assert.equal(r.escalated, true);
   assert.equal(r.modelUsed, null);
   assert.equal(r.guard.injection, "question");

@@ -86,7 +86,7 @@ const IST: Intl.DateTimeFormatOptions = { timeZone: "Asia/Kolkata", day: "numeri
 export function compilePrompt(p: Omit<Persona, "version" | "updated_at">, updates: LiveUpdate[], now = Date.now()): string {
   const out: string[] = ["# Persona", `Name: ${p.name}`];
   if (p.role) out.push(`Role: ${p.role}`);
-  out.push(`Language: ${STYLE[p.language_style]}`);
+  out.push(`Language: ${STYLE[p.language_style]} — default only; always reply in the language of the user's latest message`);
   if (p.tone) out.push(`Tone: ${p.tone}`);
   out.push("", p.system_prompt, "", "# Guardrails (always follow)", ...p.guardrails.map((g, i) => `${i + 1}. ${g}`));
   if (p.escalation_rule) out.push("", "# Escalation", p.escalation_rule);
